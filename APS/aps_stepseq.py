@@ -419,7 +419,14 @@ def _open_stepseq_midi_output(pad_present: bool = False):
             return None
 
     try:
-        return mido.open_output(pick)
+        port = mido.open_output(pick)
+        # --- Tag GS wavetable output for REC policy checks ---
+        try:
+            setattr(port, "_aps_is_gs_wavetable", bool(_is_gs_wavetable(pick)))
+            setattr(port, "_aps_out_port_name", str(pick or ""))
+        except Exception:
+            pass
+        return port
     except Exception:
         # Some backends print noisy WinMM errors even if we catch exceptions.
         # Treat as "no output" and keep StepSeq running.
@@ -487,6 +494,8 @@ def stepseq_mode(
     # --- StepSeq live input state (MVP-1) ---
     # REC armed: when ON, incoming MIDI NoteOn will stamp into current cursor step.
     rec_armed = False
+    kbd_pad_mode = False  # When True, qwer/asdf/zxcv/1234 act as drum pads (lowercase);
+                          # keep commands accessible via uppercase (Q/W/A/C/R, etc.).
     # Manual pad input must NOT auto-advance the cursor.
     advance_step_on_hit = False
     midi_in = _open_stepseq_midi_input()
@@ -497,6 +506,10 @@ def stepseq_mode(
 
     midi_out = _open_stepseq_midi_output(pad_present=pad_present)
     midi_out_ok = bool(midi_out)
+
+    # --- Determine whether realtime REC is allowed ---
+    gs_out = bool(getattr(midi_out, "_aps_is_gs_wavetable", False))
+    rec_allowed = (midi_out_ok and (not gs_out))
 
     status_msg = ""
     status_msg_until = 0.0
@@ -586,6 +599,77 @@ def stepseq_mode(
         )
 
     baseline_sig = _grid_signature(grid)
+    # ------------------------------------------------------------
+    # v3.0a: One-step UNDO (Ctrl+Z / Backspace / Delete)
+    # - Snapshot scope: current bar(page) only.
+    # - Used for destructive ops (F7/F8/F9), Enter, and bar copy.
+    # ------------------------------------------------------------
+    undo_valid = False
+    undo_page = 0
+    undo_st = 0
+    undo_ed = 0
+    undo_cells = None  # List[List[Tuple[bool,int]]]
+    undo_desc = ""
+
+    def _push_undo_snapshot(desc: str = ""):
+        nonlocal undo_valid, undo_page, undo_st, undo_ed, undo_cells, undo_desc
+        # v3.0a: single-level UNDO captures the *whole pattern* (all steps),
+        # so it works consistently for BAR/PATTERN loop scopes and F-key deletes.
+        try:
+            st, ed = 0, int(grid.steps)
+        except Exception:
+            st, ed = 0, 0
+
+        snap = []
+        for ln in grid.lanes:
+            row = []
+            for s in range(st, ed):
+                c = ln.cells[s]
+                row.append((bool(getattr(c, "on", False)), int(getattr(c, "vel", 0) or 0)))
+            snap.append(row)
+
+        undo_valid = True
+        undo_page = int(page)
+        undo_st = int(st)
+        undo_ed = int(ed)
+        undo_cells = snap
+        undo_desc = str(desc or "")
+
+    def _apply_undo_snapshot() -> bool:
+        nonlocal undo_valid, undo_page, undo_st, undo_ed, undo_cells, undo_desc, modified, cur_step, page
+        if (not undo_valid) or (undo_cells is None):
+            _set_status("UNDO: nothing", duration_sec=0.8)
+            return False
+
+        try:
+            st = int(undo_st)
+            ed = int(undo_ed)
+        except Exception:
+            st, ed = 0, int(grid.steps)
+
+        for li, ln in enumerate(grid.lanes):
+            if li >= len(undo_cells):
+                break
+            row = undo_cells[li]
+            for off, s in enumerate(range(st, ed)):
+                if off >= len(row):
+                    break
+                onv, velv = row[off]
+                ln.cells[s].on = bool(onv)
+                ln.cells[s].vel = int(velv)
+
+        page = int(undo_page)
+        try:
+            cur_step = max(st, min(cur_step, ed - 1))
+        except Exception:
+            cur_step = st
+
+        undo_valid = False
+        undo_cells = None
+        _set_status("UNDO" + (": " + undo_desc if undo_desc else ""), duration_sec=0.8)
+        modified = True
+        return True
+
 
     # --- MVP-2: metronome + non-blocking playback loop ---
     metro_on = False
@@ -614,7 +698,7 @@ def stepseq_mode(
     COUNTIN_BARS = 1  # fixed 1-bar count-in for MVP
 
     loop_bar = LOOP_BAR_DEFAULT
-    loop_bar_user_override = False  # becomes True after user presses 'b'
+    loop_bar_user_override = False  # becomes True after user presses 'o'
     loop_start = 0
     loop_end = int(grid.steps)
 
@@ -622,8 +706,13 @@ def stepseq_mode(
     countin_step = 0
 
 
-    # Metronome click (GM-ish defaults)
-    CLICK_NOTE = 37  # Rim/Side Stick (works well on GS + many modules)
+    # Click voices (v3.0a)
+    # English note: use different percussion notes for COUNT-IN vs METRONOME.
+    # - Count-in (pre-roll) uses Closed Hi-Hat to clearly signal "get ready".
+    # - Metronome during PLAY/RECORDING uses High Wood Block to avoid confusion.
+    # To tune later, change only these two constants.
+    COUNTIN_CLICK_NOTE = 42  # GM CH10: Closed Hi-Hat
+    METRO_CLICK_NOTE   = 76  # GM CH10: High Wood Block
     CLICK_VEL_STRONG = 100
     CLICK_VEL_WEAK = 60
 
@@ -645,6 +734,18 @@ def stepseq_mode(
     # Pending note-offs (min-heap): (off_time_monotonic, note_int)
     pending_note_off = []
 
+
+
+    # ------------------------------------------------------------
+    # v3.0a UI follow-playhead (minimal)
+    # - During PLAY (especially LOOP:PATTERN), advance cursor/page with playhead and
+    #   refresh the screen periodically so the currently playing bar is visible.
+    # - Rate-limited to avoid harming realtime input responsiveness.
+    # ------------------------------------------------------------
+    ui_dirty = False
+    ui_last_draw_t = 0.0
+    UI_MAX_FPS = 30.0
+    UI_MIN_DT = 1.0 / UI_MAX_FPS
 
     # ------------------------------------------------------------------
     # StepSeq UI helpers (status + audition) and slot/empty-lane policy
@@ -683,6 +784,58 @@ def stepseq_mode(
         55: ("SP", "SPLASH"),
         44: ("PH", "HH_PED"),
     }
+
+
+    # ------------------------------------------------------------------
+    # Keyboard-as-pad mapping (v3.0a)
+    # ------------------------------------------------------------------
+    # Purpose:
+    #   Allow a subset of the computer keyboard to behave like a 4x4 pad grid,
+    #   producing the same "hit" pipeline as external pads.
+    #
+    # Mapping (user request):
+    #   1 -> RIM (37)        2 -> SHAKR (82)     3 -> WBLK_H (76)   4 -> SPLASH (55)
+    #   q -> CLAP (39)       w -> TAMB (54)      e -> COWBL (56)    r -> TOM_H (50)
+    #   a -> CRASH (49)      s -> TOM_M (47)     d -> TOM_L (45)    f -> RIDE (51)
+    #   z -> KICK (36)       x -> SNARE (38)     c -> HH_CL (42)    v -> HH_OP (46)
+    #
+    # Default velocity:
+    #   Use the ADT v2.2a "X" level (MEDIUM = level 2). If you want a different feel,
+    #   change DEFAULT_KBD_PAD_LEVEL (1='-', 2='X', 3='O') or bypass level_to_vel().
+    # ------------------------------------------------------------
+    # Keyboard-as-pad mapping (4x4).
+    # NOTE: Use *lowercase* letter keys only to avoid collisions with command keys
+    # like 'R' (Record Arm). If you want Shift-based velocity later, handle it
+    # explicitly rather than adding uppercase keys here.
+    #
+    # Key -> GM drum note number mapping (user-defined):
+    #   1: RIM(37)   2: SHAKER(82)  3: HIGH WOOD BLOCK(76)  4: SPLASH(55)
+    #   q: CLAP(39)  w: TAMB(54)    e: COWBELL(56)          r: TOM_H(50)
+    #   a: CRASH(49) s: TOM_M(47)   d: TOM_L(45)            f: RIDE(51)
+    #   z: KICK(36)  x: SNARE(38)   c: HH_CL(42)            v: HH_OP(46)
+    # ------------------------------------------------------------
+    KEYBOARD_PAD_NOTE_MAP = {
+        ord('1'): 37,  # RIM
+        ord('2'): 82,  # SHAKER
+        ord('3'): 76,  # HIGH WOOD BLOCK
+        ord('4'): 55,  # SPLASH
+        ord('q'): 39,  # CLAP
+        ord('w'): 54,  # TAMB
+        ord('e'): 56,  # COWBELL
+        ord('r'): 50,  # TOM HIGH
+        ord('a'): 49,  # CRASH
+        ord('s'): 47,  # TOM MID
+        ord('d'): 45,  # TOM LOW
+        ord('f'): 51,  # RIDE
+        ord('z'): 36,  # KICK
+        ord('x'): 38,  # SNARE
+        ord('c'): 42,  # HH CLOSED
+        ord('v'): 46,  # HH OPEN
+    }
+    DEFAULT_KBD_PAD_LEVEL = 2  # 'X' (medium). Adjust here if you want '-' or 'O' as default.
+    DEFAULT_KBD_PAD_LEVEL = 2  # 'X' (medium)
+    DEFAULT_KBD_PAD_VEL = level_to_vel(DEFAULT_KBD_PAD_LEVEL)
+
 
     def _preview_note(note: int, vel: int):
         """Play a very short audition note (if MIDI OUT is available)."""
@@ -732,12 +885,11 @@ def stepseq_mode(
     def _pick_input_step(now_t: float) -> int:
         """Choose the best target step for an input hit.
 
-        We treat the grid (step index) as authoritative, but compensate for
-        consistent latency and human timing drift:
-
-        - Apply RECORD_OFFSET_MS (negative stamps slightly earlier)
-        - If the adjusted hit falls near the step start, snap to previous
-        - If it falls near the step end, snap to next
+        v3.0a policy:
+        - When PLAYing/RECORDING, the playhead (play_step) is authoritative for stamping.
+          We still apply a small snap window + constant offset to reduce boundary jitter.
+        - When not playing, fall back to the edit cursor (cur_step). (Note: by policy we
+          normally don't stamp in OFF/ARM/COUNTIN anyway, but keep this safe.)
         """
         if not playing:
             return int(cur_step)
@@ -745,9 +897,9 @@ def stepseq_mode(
         try:
             sp = float(sec_per_step)
             if sp <= 0:
-                return int(cur_step)
+                return int(play_step)
 
-            # Step start time for the *current* step (cur_step).
+            # Step start time for the *current playhead* step.
             step_start_t = float(next_step_t) - sp
 
             # Apply constant offset to compensate for consistent latency.
@@ -761,13 +913,13 @@ def stepseq_mode(
 
             # Snap logic (symmetric): near start => previous, near end => next.
             if phase < snap:
-                return (int(cur_step) - 1) % int(grid.steps)
+                return (int(play_step) - 1) % int(grid.steps)
             if phase > (sp - snap):
-                return (int(cur_step) + 1) % int(grid.steps)
+                return (int(play_step) + 1) % int(grid.steps)
         except Exception:
             pass
 
-        return int(cur_step)
+        return int(play_step)
 
 
     def _send_note_on(note: int, vel: int) -> bool:
@@ -799,7 +951,7 @@ def stepseq_mode(
             _send_note_off(n)
 
     def _tick_playback(now_t: float) -> None:
-        nonlocal play_step, next_step_t, cur_step, page, loop_start, loop_end, countin_remaining_steps, countin_step
+        nonlocal play_step, next_step_t, cur_step, page, loop_start, loop_end, countin_remaining_steps, countin_step, ui_dirty
 
         if (not playing) or (now_t < next_step_t):
             return
@@ -817,8 +969,8 @@ def stepseq_mode(
                 elif beat_len is not None and (countin_step % beat_len) == 0:
                     vel = CLICK_VEL_WEAK
                 if vel is not None:
-                    if _send_note_on(CLICK_NOTE, int(vel)):
-                        _schedule_note_off(CLICK_NOTE, now_t + gate_sec)
+                    if _send_note_on(COUNTIN_CLICK_NOTE, int(vel)):
+                        _schedule_note_off(COUNTIN_CLICK_NOTE, now_t + gate_sec)
 
             countin_remaining_steps -= 1
             countin_step += 1
@@ -837,6 +989,7 @@ def stepseq_mode(
             next_step_t = next_step_t + sec_per_step
             if next_step_t < now_t - sec_per_step:
                 next_step_t = now_t + sec_per_step
+            ui_dirty = True  # playhead/cursor updated during count-in
             return
 
         # -----------------------------
@@ -862,12 +1015,13 @@ def stepseq_mode(
                 elif beat_len is not None and (play_step % beat_len == 0):
                     vel = CLICK_VEL_WEAK
                 if vel is not None:
-                    if _send_note_on(CLICK_NOTE, int(vel)):
-                        _schedule_note_off(CLICK_NOTE, now_t + gate_sec)
+                    if _send_note_on(METRO_CLICK_NOTE, int(vel)):
+                        _schedule_note_off(METRO_CLICK_NOTE, now_t + gate_sec)
 
         # Keep cursor synced to the *current* playhead step (the one we just fired)
         cur_step = int(play_step)
         page = cur_step // page_size
+        ui_dirty = True  # playhead advanced; request UI refresh
 
         # Advance playhead for the next tick (loop current bar by default)
         play_step = int(play_step) + 1
@@ -952,7 +1106,7 @@ def stepseq_mode(
             stdscr.border()
         except curses.error:
             pass
-        rec_txt = "REC" if rec_armed else "rec"
+        rec_txt = ("REC" if (rec_armed and playing) else ("ARMED" if rec_armed else "STBY"))  # UI: STBY/ARMED/REC
         mod_txt = "*" if modified else " "
 
         # Header line 1: short and stable (no wrapping)
@@ -980,10 +1134,11 @@ def stepseq_mode(
         pad_txt   = "PAD:Y"    if pad_present else "PAD:N"
         play_txt  = "PLAY:Y"   if playing     else "PLAY:N"
         metro_txt = "MET:Y"    if metro_on    else "MET:N"
-        loop_txt  = "LOOP:BAR" if loop_bar    else "LOOP:FULL"
+        loop_txt  = "LOOP:BAR" if loop_bar    else "LOOP:PATTERN"
         cin_txt   = "CIN" if (countin_remaining_steps > 0) else ""
+        kgrid_txt  = "KGRID:ON LOCK16" if kbd_pad_mode else "KGRID:OFF"
 
-        status2 = "  ".join([in_txt, out_txt, pad_txt, play_txt, metro_txt, loop_txt, cin_txt]).strip()
+        status2 = "  ".join([in_txt, out_txt, pad_txt, play_txt, metro_txt, loop_txt, cin_txt, kgrid_txt]).strip()
 
         header_w = max(1, max_x - 4)
         y = 1
@@ -992,8 +1147,33 @@ def stepseq_mode(
         except curses.error:
             pass
         y += 1
+
+        # Status line 2 (with optional reverse-video badge for KGRID lock)
         try:
-            stdscr.addnstr(y, 2, status2.ljust(header_w), header_w)
+            # Clear the line first (stable layout)
+            stdscr.addnstr(y, 2, (" " * header_w), header_w)
+
+            parts = [in_txt, out_txt, pad_txt, play_txt, metro_txt, loop_txt]
+            if cin_txt:
+                parts.append(cin_txt)
+
+            prefix = "  ".join([p for p in parts if p]).strip()
+            x = 2
+            if prefix:
+                stdscr.addnstr(y, x, prefix, header_w)
+                x += len(prefix)
+
+            # Separator before KGRID segment (keep identical visual spacing to the old join)
+            sep = "  " if (prefix and (x - 2) < header_w) else ""
+            if sep:
+                stdscr.addnstr(y, x, sep, max(0, header_w - (x - 2)))
+                x += len(sep)
+
+            # KGRID segment (reverse video only when ON)
+            kseg = "KGRID:ON LOCK16" if kbd_pad_mode else "KGRID:OFF"
+            attr = curses.A_REVERSE if kbd_pad_mode else 0
+            if (x - 2) < header_w:
+                stdscr.addnstr(y, x, kseg, max(0, header_w - (x - 2)), attr)
         except curses.error:
             pass
 
@@ -1016,8 +1196,8 @@ def stepseq_mode(
 
         col = col0
         for s in range(start_step, end_step):
-            # Step labels are bar-local (01..16), not global 01..32
-            label = "%02d" % ((s - start_step) + 1)
+            # Step labels are global (01..N) so bar paging shows 17..32, etc.
+            label = "%02d" % (s + 1)
             try:
                 stdscr.addnstr(y_step, col, label, 2)
             except curses.error:
@@ -1050,7 +1230,7 @@ def stepseq_mode(
             col += 3
             local_idx += 1
 
-        footer_full = "Move: arrows/h/j/k/l  Tab/Shift+Tab:step  Home:bar start  Enter:write accent / toggle off  A:accent  J;/K':vel  r:REC(arm)  [ ]:bar  c:copy bar1->bar2  Shift+B:clr bar  Shift+R:clr row  Shift+C:clr col  Space:play/stop  b:loop  m:metro  w:save  Backspace/Delete:clear last hit-group  q/Esc:exit"
+        footer_full = "Move: arrows/h/j/k/l  Home:bar start  Enter:write/toggle  A:accent  PgUp/PgDn:vel  r:REC(arm)  [ ]:bar  Space:play/stop  O:loop scope(BAR↔PATTERN)  m:metro  w:save  Ctrl+Z/Backspace/Delete:Undo  F7:del row  F8:del col  F9:del bar  q/Esc:exit"
         footer_w = max(1, max_x - 4)
         footer_lines = textwrap.wrap(footer_full, width=footer_w, break_long_words=False, break_on_hyphens=False) or [""]
 
@@ -1266,10 +1446,58 @@ def stepseq_mode(
         if key == curses.KEY_RESIZE:
             draw()
             continue
+        # Cursor movement: support both arrow keys and Vim-style hjkl.
+        # Keeping this early in the key loop makes navigation responsive and
+        # avoids accidental interactions with other modes.
+        if key in (curses.KEY_LEFT, ord('h')):
+            cur_step -= 1
+            clamp_cursor()
+            draw()
+            continue
+        if key in (curses.KEY_RIGHT, ord('l')):
+            cur_step += 1
+            clamp_cursor()
+            draw()
+            continue
+        if key in (curses.KEY_UP, ord('k')):
+            cur_lane -= 1
+            clamp_cursor()
+            draw()
+            continue
+        if key in (curses.KEY_DOWN, ord('j')):
+            cur_lane += 1
+            clamp_cursor()
+            draw()
+            continue
+
+
+        # ------------------------------------------------------------
+        # v3.0a UNDO keys
+        # - Ctrl+Z (26)
+        # - Backspace / Delete
+        # ------------------------------------------------------------
+        if key in (26, curses.KEY_BACKSPACE, 127, 8, curses.KEY_DC):
+            _apply_undo_snapshot()
+            clamp_cursor()
+            modified = (_grid_signature(grid) != baseline_sig)
+            draw()
+            continue
 
         now_t = time.monotonic()
         _process_pending_note_off(now_t)
         _tick_playback(now_t)
+
+        # v3.0a UI follow-playhead: redraw periodically while playing (rate-limited)
+        if playing and ui_dirty:
+            try:
+                if (now_t - ui_last_draw_t) >= UI_MIN_DT:
+                    draw()
+                    ui_last_draw_t = now_t
+                    ui_dirty = False
+            except Exception:
+                # Keep StepSeq running even if redraw fails
+                ui_dirty = False
+
 
         # Poll MIDI (non-blocking). When REC armed, NoteOn stamps into current cursor step.
         # Poll MIDI (non-blocking).
@@ -1286,81 +1514,11 @@ def stepseq_mode(
                         continue
 
                     note = int(getattr(msg, "note", -1))
-
                     if not rec_armed:
-                        # Manual Pad Input Mode MVP-1 (NO timing, NO quantize, NO autoplay):
-                        # - Only when PLAY=OFF, REC=OFF, and not in count-in
-                        # - Stamp into current cursor column (cur_step), lane determined by pad note mapping
-                        # - Always overwrite (no max-velocity accumulation)
-                        manual_ok = (not playing) and (countin_remaining_steps <= 0)
+                        # Policy (v3.0a stabilization):
+                        # - When REC is NOT armed, pad/controller input is preview-only.
+                        # - Never stamp into the grid in STOP/PLAY; keep existing edit flow stable.
                         now_t = time.monotonic()
-
-                        if manual_ok:
-                            # If note is not in lanes yet, allow only if an empty reassignable lane exists (core excluded).
-                            lane_exists = any(int(getattr(ln, "note", -9999)) == note for ln in grid.lanes)
-                            if (not lane_exists) and (not _has_empty_reassignable_lane()):
-                                _monitor_hit(note, vel, now_t)
-                                _set_status(f"NO EMPTY SLOT (NOTE {note})", duration_sec=1.2)
-                                midi_hit = True
-                                continue
-
-                            lane_idx = _ensure_lane_for_note(note)
-                            if lane_idx < 0:
-                                _monitor_hit(note, vel, now_t)
-                                _set_status(f"NO EMPTY SLOT (NOTE {note})", duration_sec=1.2)
-                                midi_hit = True
-                                continue
-
-                            # Velocity -> 3-level symbol mapping (fixed thresholds)
-                            if vel <= 31:
-                                lvl = 1
-                            elif vel <= 79:
-                                lvl = 2
-                            else:
-                                lvl = 3
-
-                            # Manual pad input: record exactly at the current cursor step.
-                            # Input is limited to the *currently visible bar* (page).
-                            bar_start = int(page) * int(spb_local)
-                            bar_end = min(int(grid.steps), bar_start + int(spb_local)) - 1
-                            col = int(cur_step)
-                            if col < bar_start:
-                                col = bar_start
-                            if col > bar_end:
-                                col = bar_end
-
-                            cell = grid.lanes[lane_idx].cells[col]
-                            cell.on = True
-                            cell.vel = level_to_vel(lvl)  # overwrite (no accumulation)
-                            modified = True
-
-                            # Update "simultaneous" group for chord-like delete.
-                            # If hits arrive within 0.10s and land on the same step, treat as one group.
-                            try:
-                                if (col == int(last_hit_group_step)) and ((now_t - float(last_hit_group_t)) <= 0.10):
-                                    last_hit_group.append((int(lane_idx), int(col)))
-                                else:
-                                    last_hit_group = [(int(lane_idx), int(col))]
-                                    last_hit_group_step = int(col)
-                                last_hit_group_t = float(now_t)
-                            except Exception:
-                                last_hit_group = [(int(lane_idx), int(col))]
-                                last_hit_group_step = int(col)
-                                last_hit_group_t = float(now_t)
-
-                            # Immediate one-shot preview (separate from recording logic)
-                            _monitor_hit(note, vel, now_t)
-
-                            # UI flash feedback
-                            last_pad_hit_lane = lane_idx
-                            last_pad_hit_step = col
-                            last_pad_hit_t = now_t
-
-                            _set_status(f"PAD NOTE {note} -> {grid.lanes[lane_idx].name}  @STEP {col+1}", duration_sec=0.6)
-                            midi_hit = True
-                            continue
-
-                        # Not in manual mode: preview-only
                         _monitor_hit(note, vel, now_t)
                         _set_status(f"PREVIEW NOTE {note}  vel={vel}", duration_sec=0.6)
                         midi_hit = True
@@ -1399,7 +1557,7 @@ def stepseq_mode(
                     cell = grid.lanes[lane_idx].cells[target_step]
                     _monitor_hit(note, vel, now_t)
                     cell.on = True
-                    cell.vel = max(int(getattr(cell, "vel", 0) or 0), int(vel))
+                    cell.vel = int(vel)
                     modified = True
                     midi_hit = True
                     # Manual/REC MIDI hits do not auto-advance cursor (explicit key only)
@@ -1422,94 +1580,97 @@ def stepseq_mode(
                 time.sleep(0.005)
             continue
 
-        if key in (curses.KEY_UP, ord("k")):
-            cur_lane -= 1
-        elif key in (curses.KEY_DOWN, ord("j")):
-            cur_lane += 1
-        elif key in (curses.KEY_LEFT, ord("h")):
-            bar_start = int(page) * int(page_size)
-            bar_end = min(int(grid.steps), bar_start + int(page_size)) - 1
-            if cur_step <= bar_start:
-                cur_step = bar_end
-            else:
-                cur_step -= 1
-        elif key in (curses.KEY_RIGHT, ord("l")):
-            bar_start = int(page) * int(page_size)
-            bar_end = min(int(grid.steps), bar_start + int(page_size)) - 1
-            if cur_step >= bar_end:
-                cur_step = bar_start
-            else:
-                cur_step += 1
-        elif key in (curses.KEY_HOME, 262, ord("0")):
-            # Home: go to first step of the currently visible bar
-            cur_step = int(page) * int(page_size)
-        elif key in (curses.KEY_BACKSPACE, 127, 8, 263):  # Backspace (varies by terminal)
-            # Delete the last "simultaneous" hit group (chord-like pad hits) if available.
-            did = False
-            if last_hit_group and last_hit_group_step >= 0:
-                for li, st in list(last_hit_group):
-                    if 0 <= li < len(grid.lanes) and 0 <= st < grid.steps:
-                        c = grid.lanes[li].cells[st]
-                        if c.on or (getattr(c, "vel", 0) or 0):
-                            c.on = False
-                            c.vel = 0
-                            did = True
-                last_hit_group = []
-                last_hit_group_step = -1
-            if did:
-                modified = True
-            else:
-                # Fallback: clear cursor cell
-                lane = grid.lanes[cur_lane]
-                cell = lane.cells[cur_step]
-                if cell.on or (getattr(cell, "vel", 0) or 0):
-                    cell.on = False
-                    cell.vel = 0
-                    modified = True
-        elif key in (curses.KEY_DC, 330):  # Delete (varies by terminal)
-            # Same behavior as Backspace.
-            did = False
-            if last_hit_group and last_hit_group_step >= 0:
-                for li, st in list(last_hit_group):
-                    if 0 <= li < len(grid.lanes) and 0 <= st < grid.steps:
-                        c = grid.lanes[li].cells[st]
-                        if c.on or (getattr(c, "vel", 0) or 0):
-                            c.on = False
-                            c.vel = 0
-                            did = True
-                last_hit_group = []
-                last_hit_group_step = -1
-            if did:
-                modified = True
-            else:
-                lane = grid.lanes[cur_lane]
-                cell = lane.cells[cur_step]
-                if cell.on or (getattr(cell, "vel", 0) or 0):
-                    cell.on = False
-                    cell.vel = 0
-                    modified = True
-        elif key in (ord("\t"),):  # Tab: advance step (within visible bar)
-            bar_start = int(page) * int(page_size)
-            bar_end = min(int(grid.steps), bar_start + int(page_size)) - 1
-            if cur_step >= bar_end:
-                cur_step = bar_start
-            else:
-                cur_step += 1
-        elif key in (curses.KEY_BTAB,):  # Shift+Tab: back step (within visible bar)
-            bar_start = int(page) * int(page_size)
-            bar_end = min(int(grid.steps), bar_start + int(page_size)) - 1
-            if cur_step <= bar_start:
-                cur_step = bar_end
-            else:
-                cur_step -= 1
-        elif key == ord("r"):
-            # StepSeq live input: toggle REC(arm)
+        # ------------------------------------------------------------
+        # ------------------------------------------------------------
+        # Keyboard-as-pad (optional mode)
+        #
+        # Toggle with 'p': when ON, the 4x4 key grid acts like drum pads.
+        # Lowercase keys become pad hits; keep commands via uppercase keys.
+        # This is intentionally conservative to avoid collisions with existing
+        # single-key commands (q=quit, w=write/save, r=rec arm, etc.).
+        # ------------------------------------------------------------
+        if key in (ord('p'), ord('P')):
+            kbd_pad_mode = not kbd_pad_mode
+            _set_status('KBD PAD MODE ON' if kbd_pad_mode else 'KBD PAD MODE OFF', duration_sec=0.8)
+            draw()
+            continue
+
+        kbd_note = KEYBOARD_PAD_NOTE_MAP.get(key) if kbd_pad_mode else None
+        if kbd_note is not None:
+            now_t = time.monotonic()
+            # Default velocity for keyboard pads: use StepSeq level symbol 'X' (medium).
+            vel = int(level_to_vel(int(DEFAULT_KBD_PAD_LEVEL)))
+
+            # Keyboard pads follow the same rules as real pads:
+            # - Not armed OR not playing: preview only (no grid writes)
+            # - During count-in: preview only (no grid writes)
+            # - Armed + playing + count-in finished: stamp into the intended step
+            if (not rec_armed) or (not playing):
+                _monitor_hit(kbd_note, vel, now_t)
+                _set_status(f"KBD PREVIEW NOTE {kbd_note}  vel={vel}", duration_sec=0.6)
+                draw()
+                continue
+
+            if countin_remaining_steps > 0:
+                _monitor_hit(kbd_note, vel, now_t)
+                _set_status("COUNT-IN (no recording)", duration_sec=0.6)
+                draw()
+                continue
+
+            # Ensure a lane exists for this note (use reassignable lanes only; core excluded).
+            lane_exists = any(int(getattr(ln, 'note', -9999)) == int(kbd_note) for ln in grid.lanes)
+            if (not lane_exists) and (not _has_empty_reassignable_lane()):
+                _monitor_hit(kbd_note, vel, now_t)
+                _set_status(f"NO EMPTY SLOT (NOTE {kbd_note})", duration_sec=1.2)
+                draw()
+                continue
+
+            lane_idx = _ensure_lane_for_note(int(kbd_note))
+            if lane_idx < 0:
+                _monitor_hit(kbd_note, vel, now_t)
+                _set_status(f"NO EMPTY SLOT (NOTE {kbd_note})", duration_sec=1.2)
+                draw()
+                continue
+
+            # Stamp at the same step-selection rule as MIDI pads (see _pick_input_step).
+            target_step = _pick_input_step(now_t)
+            cell = grid.lanes[int(lane_idx)].cells[int(target_step)]
+            _monitor_hit(kbd_note, vel, now_t)
+            cell.on = True
+            # Overwrite (Replace policy) rather than accumulation for keyboard pads.
+            cell.vel = int(vel)
+            modified = True
+
+            # UI flash feedback (same visuals as manual pad input).
+            last_pad_hit_lane = int(lane_idx)
+            last_pad_hit_step = int(target_step)
+            last_pad_hit_t = float(now_t)
+
+            _set_status(f"KBD NOTE {kbd_note}  @STEP {int(target_step)+1}", duration_sec=0.6)
+            draw()
+            continue
+
+        elif (key == ord('r') and (not kbd_pad_mode)):
+            # --- Block REC when no external MIDI OUT or GS Wavetable ---
+            if not rec_allowed:
+                rec_armed = False
+                if not midi_out_ok:
+                    _set_status("REC disabled: no MIDI OUT (set APS_STEPSEQ_MIDI_OUT)", duration_sec=1.6)
+                else:
+                    _set_status("REC disabled: Microsoft GS Wavetable is high-latency", duration_sec=1.6)
+                draw()
+                continue
+
+            # OK: allow toggle
             rec_armed = not rec_armed
 
         elif key == ord("["):
-            # previous page
+            # previous page (wrap)
+            max_page = (grid.steps - 1) // page_size
             if page > 0:
                 page -= 1
+            else:
+                page = max_page
             start = page * page_size
             end = min(start + page_size, grid.steps) - 1
             if cur_step < start:
@@ -1517,10 +1678,12 @@ def stepseq_mode(
             if cur_step > end:
                 cur_step = end
         elif key == ord("]"):
-            # next page
+            # next page (wrap)
             max_page = (grid.steps - 1) // page_size
             if page < max_page:
                 page += 1
+            else:
+                page = 0
             start = page * page_size
             end = min(start + page_size, grid.steps) - 1
             if cur_step < start:
@@ -1529,6 +1692,7 @@ def stepseq_mode(
                 cur_step = end
 
         elif key == ord("\n"):  # Enter
+            _push_undo_snapshot("enter")
             lane = grid.lanes[cur_lane]
             cell = lane.cells[cur_step]
             if cell.on:
@@ -1543,7 +1707,45 @@ def stepseq_mode(
                 _preview_note(lane.note, cell.vel)
             modified = True
 
-        elif key in (ord('a'), ord('A')):  # Shift+A: cycle Enter input accent (SOFT -> MEDIUM -> STRONG)
+        # ------------------------------------------------------------
+        # v3.0a: Destructive deletes (official) - F7/F8/F9
+        # - F7: clear current ROW (lane) within current bar(page)
+        # - F8: clear current COLUMN (step) within current bar(page)
+        # - F9: clear current BAR (page)
+        # ------------------------------------------------------------
+        elif key == curses.KEY_F7:
+            _push_undo_snapshot("del row")
+            st = page * page_size
+            ed = min(st + page_size, grid.steps)
+            lane = grid.lanes[cur_lane]
+            for s in range(st, ed):
+                lane.cells[s].on = False
+                lane.cells[s].vel = 0
+            modified = True
+
+        elif key == curses.KEY_F8:
+            st = page * page_size
+            ed = min(st + page_size, grid.steps)
+            if st <= cur_step < ed:
+                _push_undo_snapshot("del col")
+                for lane in grid.lanes:
+                    lane.cells[cur_step].on = False
+                    lane.cells[cur_step].vel = 0
+                modified = True
+            else:
+                _set_status("DEL COL: move cursor into this bar", duration_sec=1.0)
+
+        elif key == curses.KEY_F9:
+            _push_undo_snapshot("del bar")
+            st = page * page_size
+            ed = min(st + page_size, grid.steps)
+            for lane in grid.lanes:
+                for s in range(st, ed):
+                    lane.cells[s].on = False
+                    lane.cells[s].vel = 0
+            modified = True
+
+        elif (key == ord('a') and (not kbd_pad_mode)) or (key == ord('A')):  # A: cycle Enter input accent
             if enter_accent_level == 1:
                 enter_accent_level = 2
             elif enter_accent_level == 2:
@@ -1593,41 +1795,9 @@ def stepseq_mode(
                 modified = True
 
         # ------------------------------------------------------------
-        # StepSeq matrix edit (Shift+B/R/C)
-        # - Shift+B: clear current bar (page)
-        # - Shift+R: clear current row (instrument lane) within current bar
-        # - Shift+C: clear current column (step) within current bar
-        # NOTE: These are StepSeq-local keys.
-        # ------------------------------------------------------------
-        elif key == ord('B'):  # Shift+B: clear current bar
-            start = page * page_size
-            end = min(start + page_size, grid.steps)
-            for lane in grid.lanes:
-                for s in range(start, end):
-                    lane.cells[s].on = False
-                    lane.cells[s].vel = 0
-            modified = True
-
-        elif key == ord('R'):  # Shift+R: clear current row (lane) in current bar
-            start = page * page_size
-            end = min(start + page_size, grid.steps)
-            lane = grid.lanes[cur_lane]
-            for s in range(start, end):
-                lane.cells[s].on = False
-                lane.cells[s].vel = 0
-            modified = True
-
-        elif key == ord('C'):  # Shift+C: clear current column (step) in current bar
-            # Guard: only apply when cursor step is inside current bar page
-            start = page * page_size
-            end = min(start + page_size, grid.steps)
-            if start <= cur_step < end:
-                for lane in grid.lanes:
-                    lane.cells[cur_step].on = False
-                    lane.cells[cur_step].vel = 0
-                modified = True
-
-        elif key == ord("c"):
+        # (v3.0a) Destructive clears moved to F7/F8/F9. Shift+B/R/C deprecated.
+        elif (key == ord('c') and (not kbd_pad_mode)) or (key == ord('C')):
+            _push_undo_snapshot("copy bar")
             # Copy bar1 -> bar2 (page_size steps) when bar2 exists
             if grid.steps >= 2 * page_size:
                 for lane in grid.lanes:
@@ -1649,21 +1819,24 @@ def stepseq_mode(
             else:
                 _set_status("METRO OFF", duration_sec=0.6)
 
-        elif key in (ord("b"), ord("B")):
+        elif key in (ord("o"), ord("O")):
             loop_bar_user_override = True
             loop_bar = not loop_bar
             if loop_bar:
                 _set_status("LOOP BAR", duration_sec=0.7)
             else:
-                _set_status("LOOP FULL", duration_sec=0.7)
+                _set_status("LOOP PATTERN", duration_sec=0.7)
 
         elif key == 32:  # Space
             # MVP-2.6: toggle playback loop (non-blocking), default loop is the *current bar*.
             playing = not playing
             if playing:
+                if rec_armed:
+                    # Start of a REC take: make UNDO revert just this take (not older destructive ops).
+                    _push_undo_snapshot("rec take")
                 # Auto loop policy:
                 # - Default (REC OFF): FULL loop
-                # - When REC is armed and playback starts: BAR loop (unless user explicitly toggled with 'b')
+                # - When REC is armed and playback starts: BAR loop (unless user explicitly toggled with 'o')
                 if rec_armed and (not loop_bar_user_override):
                     loop_bar = True
 
@@ -1726,13 +1899,13 @@ def stepseq_mode(
             except curses.error:
                 pass
 
-        elif key in (ord("w"), ord("W")):
+        elif (key == ord('w') and (not kbd_pad_mode)) or (key == ord('W')):
             saved = True
             baseline_sig = _grid_signature(grid)
             modified = False
             break
 
-        elif key in (ord("q"), ord("Q"), 27):  # q / Q / ESC
+        elif (key == ord('q') and (not kbd_pad_mode)) or (key == ord('Q')) or (key == 27):  # q/Q/ESC
             if modified and not saved:
                 if not confirm_quit():
                     draw()
