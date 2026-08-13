@@ -27,10 +27,7 @@ The repository now concentrates on two principal firmware variants:
 The two firmwares share the Nano Ardule hardware lineage but serve different purposes and
 target different Arduino Nano platforms.
 
-Nano Ardule no longer aims to contain the complete drum-pattern authoring and analysis
-environment. Pattern generation, MIDI analysis, pattern editing, chain/arrangement authoring,
-validation, and PC/Web playback are now responsibilities of **Ardule** and its associated
-studio/toolkit environment.
+Nano Ardule no longer aims to contain the complete drum-pattern authoring and analysis environment. Pattern generation, MIDI analysis, pattern editing, chain/arrangement authoring, validation, and PC/Web playback are now responsibilities of **[Ardule](https://github.com/jeong0449/Ardule)** and its associated studio/toolkit environment.
 
 Nano Ardule therefore occupies a deliberately narrower role:
 
