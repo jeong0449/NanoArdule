@@ -4,7 +4,7 @@
 >
 > Nano Ardule is being reorganized as a **firmware-centered embedded playback project**.
 > Pattern creation, analysis, editing, arrangement/chain authoring, validation, and PC/Web playback
-> are moving to the broader **Ardule** project and its related tools.
+> are moving to the broader [**Ardule**](https://github.com/jeong0449/Ardule)  project and its related tools.
 >
 > During this transition, older utilities, documents, configuration files, and test materials that
 > are no longer actively maintained are being retained under [`unsupported/`](./unsupported/)
