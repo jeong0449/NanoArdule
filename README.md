@@ -1,11 +1,16 @@
 # Nano Ardule — Arduino Nano-based MIDI/Drum Player
 
-> **🚧 Repository Refactoring in Progress (August 2026)**
+> **🚧 Repository Refactoring in Progress (Since August 2026)**
 >
 > Nano Ardule is being reorganized as a **firmware-centered embedded playback project**.
 > Pattern creation, analysis, editing, arrangement/chain authoring, validation, and PC/Web playback
 > are moving to the broader [**Ardule**](https://github.com/jeong0449/Ardule)  project and its related tools.
 >
+> In particular, the legacy workflow for generating ADP v2.2 drum pattern files from MIDI files
+> is being superseded by the **ADP v2.3-based workflow** developed within the Ardule project.
+> Ardule will serve as the primary platform for future drum pattern format development,
+> conversion, and associated tooling.
+> 
 > During this transition, older utilities, documents, configuration files, and test materials that
 > are no longer actively maintained are being retained under [`unsupported/`](./unsupported/)
 > for historical reference rather than deleted.
@@ -65,7 +70,7 @@ Each firmware variant is designed for a different Arduino Nano platform: the Dru
 
 ---
 
-## 3. Ardule Pattern Studio — APS
+## 3. Ardule Pattern Studio — APS (Archived)
 
 **Ardule Pattern Studio (APS)** is a lightweight, terminal-based PC application and toolchain for drum pattern authoring, validation, and playback.  
 Originally developed to support Nano Ardule firmware by providing pattern data and verification tools, APS has evolved into a standalone application that can be used independently of the hardware.
