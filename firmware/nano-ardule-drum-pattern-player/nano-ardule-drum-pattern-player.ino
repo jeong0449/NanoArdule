@@ -327,8 +327,7 @@ struct SongInfo {
   bool isAds;
 };
 
-SongInfo drumSongs[MAX_SONGS];
-SongInfo multiSongs[MAX_SONGS];
+SongInfo songList[MAX_SONGS];
 
 // ===== INTERNAL MODE (Built-in patterns) =====
 // These symbols are defined in ArduleInternal_*.ino, which may be concatenated
@@ -418,8 +417,7 @@ void saveMetronomeNotesToEeprom() {
   EEPROM.update(EEPROM_ADDR_METRO_ACCENT, metroAccentNote);
 }
 
-uint8_t drumCount  = 0;
-uint8_t multiCount = 0;
+uint8_t songCount = 0;
 
 // SONG list overflow indicator (shown in SONG file list screen)
 uint32_t songListFullUntilMs = 0;
@@ -450,8 +448,8 @@ void updateSongPreviewBpm() {
   char path[64];
   if (!buildCurrentSongFilePath(path, sizeof(path))) return;
 
-  SongInfo *arr   = (songsRootCursor == 0) ? drumSongs : multiSongs;
-  uint8_t   count = (songsRootCursor == 0) ? drumCount  : multiCount;
+  SongInfo *arr   = songList;
+  uint8_t   count = songCount;
   if (count == 0) return;
   if (songsFileCursor < 0) songsFileCursor = 0;
   if (songsFileCursor >= (int16_t)count) songsFileCursor = count - 1;
@@ -559,8 +557,6 @@ void setup() {
 
   if(sdOK) {
     loadPatternIndexFile();
-    loadSongsFromFolder("/SONGS/DRUM",  drumSongs,  drumCount);
-    loadSongsFromFolder("/SONGS/MULTI", multiSongs, multiCount);
   }
 
   attachInterrupt(digitalPinToInterrupt(ENC_A_PIN), handleEncoderAInterrupt, CHANGE);
@@ -1114,6 +1110,10 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       }
       if(encClick) {
         indicateButtonFeedback();
+        // Load only the selected folder into the shared song list.
+        songListFullUntilMs = 0;
+        loadSongsFromFolder(songsRootCursor == 0 ? "/SONGS/DRUM" : "/SONGS/MULTI",
+                            songList, songCount);
         uiMode = UIMODE_SONGS_FILELIST;
         songsFileCursor = 0;
         showSongsFileListScreen();
@@ -1130,7 +1130,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       if(delta != 0) {
         songsFileCursor += (delta > 0 ? 1 : -1);
         {
-          uint8_t count = (songsRootCursor == 0) ? drumCount : multiCount;
+          uint8_t count = songCount;
           if(count > 0) {
             if(songsFileCursor < 0) songsFileCursor = 0;
             if(songsFileCursor >= (int16_t)count) songsFileCursor = count-1;
@@ -1141,7 +1141,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       if(bpmUpClick || bpmDnClick) {
         songsFileCursor += (bpmUpClick ? 1 : -1);
         {
-          uint8_t count = (songsRootCursor == 0) ? drumCount : multiCount;
+          uint8_t count = songCount;
           if(count > 0) {
             if(songsFileCursor < 0) songsFileCursor = 0;
             if(songsFileCursor >= (int16_t)count) songsFileCursor = count-1;

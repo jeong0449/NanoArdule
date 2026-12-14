@@ -9,7 +9,7 @@
 //
 // Relies on global state & types defined in the main sketch:
 //  - sdOK, patterns[], patternCount, genres[], genreCount, patListCursor, currentGenreIndex
-//  - drumSongs[], multiSongs[], drumCount, multiCount, songsRootCursor, songsFileCursor
+//  - songList[], songCount, songsRootCursor, songsFileCursor
 //  - ADPHeader, patEvents[], patEventCount, patEventIndex, patLoopLenTicks, patLoaded
 //  - midiPPQ, previewBpm, currentFilePath, playFile, playFileOpen, runningStatus, usPerQuarter, usPerTick
 //  - lcdPrintLines(), sendMidiMessage2/3(), sendMidiPanic(), etc.
@@ -374,8 +374,8 @@ bool buildCurrentPatternFilePath(char *outPath, size_t outSize) {
 
 
 bool buildCurrentSongFilePath(char *outPath, size_t outSize) {
-  SongInfo *arr   = (songsRootCursor == 0) ? drumSongs : multiSongs;
-  uint8_t   count = (songsRootCursor == 0) ? drumCount  : multiCount;
+  SongInfo *arr   = songList;
+  uint8_t   count = songCount;
   if (count == 0) return false;
   if (songsFileCursor < 0) songsFileCursor = 0;
   if (songsFileCursor >= (int16_t)count) songsFileCursor = count - 1;
