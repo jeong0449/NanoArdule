@@ -405,22 +405,6 @@ uint32_t readVariableLength(File &f) {
   return value;
 }
 // ---- MIDI/ADS tempo sniff helpers (for SONG UI preview) ----
-static uint16_t readU16BE(File &f) {
-  int b1 = readFileByte(f);
-  int b2 = readFileByte(f);
-  if (b1 < 0 || b2 < 0) return 0;
-  return (uint16_t)(((uint16_t)b1 << 8) | (uint16_t)b2);
-}
-
-static uint32_t readU32BE(File &f) {
-  int b1 = readFileByte(f);
-  int b2 = readFileByte(f);
-  int b3 = readFileByte(f);
-  int b4 = readFileByte(f);
-  if (b1 < 0 || b2 < 0 || b3 < 0 || b4 < 0) return 0;
-  return ((uint32_t)b1 << 24) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 8) | (uint32_t)b4;
-}
-
 static bool sniffAdsBpm(File &f, uint16_t &bpmOut) {
   char magic[4];
   for (uint8_t i = 0; i < 4; i++) {
@@ -444,23 +428,38 @@ static __attribute__((noinline)) bool readChunkTag(File &f, const char *expected
   return f.read((uint8_t*)tag, 4) == 4 && memcmp(tag, expected, 4) == 0;
 }
 
+// Shared SMF header reader. Leave the file at the first track.
+static __attribute__((noinline)) bool readMidiHeader(File &f, uint16_t &format,
+                                                    uint16_t &ntrks, uint16_t &div) {
+  uint8_t h[10];
+  if (!readChunkTag(f, "MThd") || f.read(h, sizeof(h)) != sizeof(h)) return false;
+  uint32_t len = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) |
+                 ((uint32_t)h[2] << 8) | h[3];
+  if (len < 6) return false;
+  format = ((uint16_t)h[4] << 8) | h[5];
+  ntrks = ((uint16_t)h[6] << 8) | h[7];
+  div = ((uint16_t)h[8] << 8) | h[9];
+  for (uint32_t k = 6; k < len; ++k) {
+    if (readFileByte(f) < 0) return false;
+  }
+  return true;
+}
+
+static __attribute__((noinline)) bool readMidiTrackHeader(File &f, uint32_t &len) {
+  uint8_t h[4];
+  if (!readChunkTag(f, "MTrk") || f.read(h, sizeof(h)) != sizeof(h)) return false;
+  len = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) |
+        ((uint32_t)h[2] << 8) | h[3];
+  return true;
+}
+
 static bool sniffMidBpm(File &f, uint16_t &bpmOut) {
   // Minimal tempo sniff: find first FF 51 03 tt tt tt within track data.
-  if (!readChunkTag(f, "MThd")) return false;
-
-  uint32_t hlen = readU32BE(f);
-  (void)readU16BE(f);         // format
-  uint16_t ntrks = readU16BE(f);
-  (void)readU16BE(f);         // division
-
-  if (hlen > 6) {
-    for (uint32_t k = 0; k < (hlen - 6); k++) { if (readFileByte(f) < 0) break; }
-  }
-
+  uint16_t format, ntrks, div;
+  if (!readMidiHeader(f, format, ntrks, div)) return false;
   for (uint16_t t = 0; t < ntrks; t++) {
-    if (!readChunkTag(f, "MTrk")) return false;
-
-    uint32_t tlen = readU32BE(f);
+    uint32_t tlen;
+    if (!readMidiTrackHeader(f, tlen)) return false;
     uint32_t remain = tlen;
 
     uint8_t w0 = 0, w1 = 0, w2 = 0;
@@ -632,32 +631,10 @@ bool openCurrentMidiSongFile() {
   playFile = SD.open(currentFilePath);
   if (!playFile) return false;
 
-  if (!readChunkTag(playFile, "MThd")) {
+  uint16_t format, ntrks, div;
+  if (!readMidiHeader(playFile, format, ntrks, div)) {
     playFile.close();
     return false;
-  }
-
-  uint8_t hdrLenBuf[4];
-  if (playFile.read(hdrLenBuf, 4) != 4) {
-    playFile.close();
-    return false;
-  }
-  uint32_t hdrLen = (hdrLenBuf[0]<<24) | (hdrLenBuf[1]<<16) |
-                    (hdrLenBuf[2]<<8)  | (hdrLenBuf[3]);
-
-  uint8_t hdr[6];
-  if (playFile.read(hdr, 6) != 6) {
-    playFile.close();
-    return false;
-  }
-
-  uint16_t format = (hdr[0]<<8) | hdr[1];
-  uint16_t ntrks  = (hdr[2]<<8) | hdr[3];
-  uint16_t div    = (hdr[4]<<8) | hdr[5];
-
-  if (hdrLen > 6) {
-    uint32_t toSkip = hdrLen - 6;
-    while (toSkip-- && playFile.available()) playFile.read();
   }
 
   if (format > 1 || ntrks == 0) {
@@ -671,13 +648,8 @@ bool openCurrentMidiSongFile() {
   }
   midiPPQ = div;
 
-  if (!readChunkTag(playFile, "MTrk")) {
-    playFile.close();
-    return false;
-  }
-
-  uint8_t lenBuf[4];
-  if (playFile.read(lenBuf, 4) != 4) {
+  uint32_t trackLen;
+  if (!readMidiTrackHeader(playFile, trackLen)) {
     playFile.close();
     return false;
   }
