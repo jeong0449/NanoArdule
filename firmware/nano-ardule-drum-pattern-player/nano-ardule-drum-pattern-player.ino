@@ -10,6 +10,7 @@
 */
 
 #include <string.h>
+#include "ArduleCompact.h"
 #include <SPI.h>
 #include <SD.h>
 #include <Wire.h>
@@ -437,10 +438,14 @@ int16_t songsRootCursor = 0;
 int16_t songsFileCursor = 0;
 
 // PREVIEW 상태
+uint16_t songReferenceBpm = 120;
+uint32_t songNativeQuarterUs = 500000;
+void changeSongBpm(int8_t delta);
 int16_t previewBpm = 120;// Update previewBpm from the currently selected SONG file (.MID tempo meta or .ADS header BPM).
 void updateSongPreviewBpm() {
   // Clear previous value to avoid showing stale BPM when file open/sniff fails.
   previewBpm = 0;
+  songReferenceBpm = 120;
 
   char path[64];
   if (!buildCurrentSongFilePath(path, sizeof(path))) return;
@@ -456,6 +461,7 @@ void updateSongPreviewBpm() {
     if (bpm < 20) bpm = 20;
     if (bpm > 300) bpm = 300;
     previewBpm = (int16_t)bpm;
+    songReferenceBpm = bpm;
   }
 }
 
@@ -1233,13 +1239,12 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
 
       if (bpmUpClick) {
         indicateButtonFeedback();
-        previewBpm++;
+        changeSongBpm(1);
         showSongPlayScreen();
       }
       if (bpmDnClick) {
         indicateButtonFeedback();
-        previewBpm--;
-        if (previewBpm < 20) previewBpm = 20;
+        changeSongBpm(-1);
         showSongPlayScreen();
       }
 
