@@ -7,7 +7,7 @@
 > are moving to the broader [**Ardule**](https://github.com/jeong0449/Ardule)  project and its related tools.
 >
 > In particular, the legacy workflow for generating ADP v2.2 drum pattern files from MIDI files
-> is being superseded by the **ADP v2.3-based workflow** developed within the Ardule project.
+> is being superseded by the [**ADP v2.3**](https://github.com/jeong0449/Ardule/tree/main/specs)**-based workflow** developed within the Ardule project.
 > Ardule will serve as the primary platform for future drum pattern format development,
 > conversion, and associated tooling.
 > 
