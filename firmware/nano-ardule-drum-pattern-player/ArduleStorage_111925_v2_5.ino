@@ -438,11 +438,15 @@ static bool sniffAdsBpm(File &f, uint16_t &bpmOut) {
   return true;
 }
 
+// Shared four-byte chunk identifier reader for preview and playback.
+static __attribute__((noinline)) bool readChunkTag(File &f, const char *expected) {
+  char tag[4];
+  return f.read((uint8_t*)tag, 4) == 4 && memcmp(tag, expected, 4) == 0;
+}
+
 static bool sniffMidBpm(File &f, uint16_t &bpmOut) {
   // Minimal tempo sniff: find first FF 51 03 tt tt tt within track data.
-  char tag[4];
-  for (int i = 0; i < 4; i++) { int c = readFileByte(f); if (c < 0) return false; tag[i] = (char)c; }
-  if (strncmp(tag, "MThd", 4) != 0) return false;
+  if (!readChunkTag(f, "MThd")) return false;
 
   uint32_t hlen = readU32BE(f);
   (void)readU16BE(f);         // format
@@ -454,8 +458,7 @@ static bool sniffMidBpm(File &f, uint16_t &bpmOut) {
   }
 
   for (uint16_t t = 0; t < ntrks; t++) {
-    for (int i = 0; i < 4; i++) { int c = readFileByte(f); if (c < 0) return false; tag[i] = (char)c; }
-    if (strncmp(tag, "MTrk", 4) != 0) return false;
+    if (!readChunkTag(f, "MTrk")) return false;
 
     uint32_t tlen = readU32BE(f);
     uint32_t remain = tlen;
@@ -629,8 +632,7 @@ bool openCurrentMidiSongFile() {
   playFile = SD.open(currentFilePath);
   if (!playFile) return false;
 
-  char id[5] = {0};
-  if (playFile.read((uint8_t*)id, 4) != 4 || strncmp(id, "MThd", 4) != 0) {
+  if (!readChunkTag(playFile, "MThd")) {
     playFile.close();
     return false;
   }
@@ -669,7 +671,7 @@ bool openCurrentMidiSongFile() {
   }
   midiPPQ = div;
 
-  if (playFile.read((uint8_t*)id, 4) != 4 || strncmp(id, "MTrk", 4) != 0) {
+  if (!readChunkTag(playFile, "MTrk")) {
     playFile.close();
     return false;
   }

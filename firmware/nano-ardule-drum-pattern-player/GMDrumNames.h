@@ -1,73 +1,66 @@
 #pragma once
 #include <Arduino.h>
 
-struct DrumNameEntry {
-  uint8_t note;
-  char    name8[9];
-};
+// Consecutive GM notes 35..81: eight bytes per name, no stored note or NUL.
+const char DRUM_NAMES[] PROGMEM =
+  "AcBasDrm" // 35
+  "BassDrm1" // 36
+  "SideStck" // 37
+  "AcSnare " // 38
+  "HandClap" // 39
+  "ElSnare " // 40
+  "LoFlrTom" // 41
+  "ClHiHat " // 42
+  "HiFlrTom" // 43
+  "PedlHHat" // 44
+  "LowTom1 " // 45
+  "OpnHiHat" // 46
+  "LowTom2 " // 47
+  "MidTom  " // 48
+  "Crash1  " // 49
+  "HiTom   " // 50
+  "RideCym1" // 51
+  "ChinaCym" // 52
+  "RideBell" // 53
+  "Tamborin" // 54
+  "SplashCy" // 55
+  "Cowbell " // 56
+  "Crash2  " // 57
+  "VibrSlap" // 58
+  "RideCym2" // 59
+  "HiBongo " // 60
+  "LoBongo " // 61
+  "MuteCong" // 62
+  "OpenCong" // 63
+  "HiTumba " // 64
+  "LoTumba " // 65
+  "HiTimbl " // 66
+  "LoTimbl " // 67
+  "AgogoHi " // 68
+  "AgogoLo " // 69
+  "Cabasa  " // 70
+  "Maracas " // 71
+  "WhistleL" // 72
+  "WhistleH" // 73
+  "GuiroSt " // 74
+  "GuiroLng" // 75
+  "Claves  " // 76
+  "HiWoodBl" // 77
+  "LoWoodBl" // 78
+  "MuteTria" // 79
+  "CuicaHi " // 80
+  "CuicaLo " // 81
+  ;
 
-const DrumNameEntry PROGMEM DRUM_NAMES[] = {
-  {35, "AcBasDrm"},  // Acoustic Bass Drum
-  {36, "BassDrm1"},  // Bass Drum 1
-  {37, "SideStck"},  // Side Stick
-  {38, "AcSnare "},  // Acoustic Snare
-  {39, "HandClap"},  // Hand Clap
-  {40, "ElSnare "},  // Electric Snare
-  {41, "LoFlrTom"},  // Low Floor Tom
-  {42, "ClHiHat "},  // Closed Hi-Hat
-  {43, "HiFlrTom"},  // High Floor Tom
-  {44, "PedlHHat"},  // Pedal Hi-Hat
-  {45, "LowTom1 "},  // Low Tom 1
-  {46, "OpnHiHat"},  // Open Hi-Hat
-  {47, "LowTom2 "},  // Low Tom 2
-  {48, "MidTom  "},  // Mid Tom
-  {49, "Crash1  "},  // Crash Cymbal 1
-  {50, "HiTom   "},  // High Tom
-  {51, "RideCym1"},  // Ride Cymbal 1
-  {52, "ChinaCym"},  // Chinese Cymbal
-  {53, "RideBell"},  // Ride Bell
-  {54, "Tamborin"},  // Tambourine
-  {55, "SplashCy"},  // Splash Cymbal
-  {56, "Cowbell "},  // Cowbell
-  {57, "Crash2  "},  // Crash Cymbal 2
-  {58, "VibrSlap"},  // Vibraslap
-  {59, "RideCym2"},  // Ride Cymbal 2
-  {60, "HiBongo "},  // High Bongo
-  {61, "LoBongo "},  // Low Bongo
-  {62, "MuteCong"},  // Mute Conga
-  {63, "OpenCong"},  // Open Conga
-  {64, "HiTumba "},  // High Timbale / Tumba
-  {65, "LoTumba "},  // Low Timbale / Tumba
-  {66, "HiTimbl "},  // High Timbale
-  {67, "LoTimbl "},  // Low Timbale
-  {68, "AgogoHi "},  // High Agogo
-  {69, "AgogoLo "},  // Low Agogo
-  {70, "Cabasa  "},  // Cabasa
-  {71, "Maracas "},  // Maracas
-  {72, "WhistleL"},  // Whistle Low
-  {73, "WhistleH"},  // Whistle High
-  {74, "GuiroSt "},  // Guiro Short
-  {75, "GuiroLng"},  // Guiro Long
-  {76, "Claves  "},  // Claves
-  {77, "HiWoodBl"},  // High Wood Block
-  {78, "LoWoodBl"},  // Low Wood Block
-  {79, "MuteTria"},  // Mute Triangle
-  {80, "CuicaHi "},  // High Cuica
-  {81, "CuicaLo "}   // Low Cuica
-};
-
-const uint8_t DRUM_NAME_COUNT = sizeof(DRUM_NAMES) / sizeof(DRUM_NAMES[0]);
+const uint8_t DRUM_NAME_COUNT = (sizeof(DRUM_NAMES) - 1) / 8;
 
 void getDrumName8(uint8_t note, char *out) {
-  strcpy(out, "--------");
-  for (uint8_t i = 0; i < DRUM_NAME_COUNT; i++) {
-    DrumNameEntry e;
-    memcpy_P(&e, &DRUM_NAMES[i], sizeof(DrumNameEntry));
-    if (e.note == note) {
-      strcpy(out, e.name8);
-      return;
-    }
+  if (note >= 35 && note < 35 + DRUM_NAME_COUNT) {
+    memcpy_P(out, DRUM_NAMES + (uint16_t)(note - 35) * 8, 8);
+  } else {
+    memset(out, '-', 8);
   }
+  out[8] = '\0';
 }
 
 
