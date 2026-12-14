@@ -31,53 +31,7 @@ extern void beginLoadedPatternPlayback();
 uint8_t internalCursor = 0;
 bool    internalModePlaying = false;
 
-// Offset table (SRAM) - 42 patterns => 84 bytes
-static uint16_t emergencyOffsetsRam[EMERGENCY_PATTERN_COUNT];
-static bool emergencyOffsetsReady = false;
-
-// Record format:
-//  [patternId, stepsInBar] + packed 2-bit grid (EMERGENCY_SLOTS x stepsInBar)
-//  bytes = 2 + ceil((EMERGENCY_SLOTS * stepsInBar * 2) / 8)
-static inline uint16_t emergencyRecordSize(uint8_t stepsInBar) {
-  uint16_t bits = (uint16_t)EMERGENCY_SLOTS * (uint16_t)stepsInBar * 2u;
-  uint16_t bytes = (uint16_t)((bits + 7u) / 8u);
-  return (uint16_t)(2u + bytes);
-}
-
-void initEmergencyOffsetsOnce() {
-  if (emergencyOffsetsReady) return;
-
-  uint16_t off = 0;
-  for (uint8_t pid = 0; pid < EMERGENCY_PATTERN_COUNT; pid++) {
-    emergencyOffsetsRam[pid] = off;
-    uint8_t steps = pgm_read_byte(&emergencyPayload[off + 1]);
-    off += emergencyRecordSize(steps);
-  }
-  emergencyOffsetsReady = true;
-}
-
-// Read 2-bit value from packed grid (slot-major then step):
-// idx = slot*steps + step
-static inline uint8_t emergencyGet2bit(uint8_t pid, uint8_t slot, uint8_t step, uint8_t stepsInBar) {
-  uint16_t base = emergencyOffsetsRam[pid];
-  uint16_t idx  = (uint16_t)slot * (uint16_t)stepsInBar + (uint16_t)step;
-  uint16_t bit  = idx * 2u;
-  uint16_t byteIndex = (uint16_t)2u + (bit >> 3);
-  uint8_t  shift = (uint8_t)(bit & 7u);
-
-  uint8_t b = pgm_read_byte(&emergencyPayload[base + byteIndex]);
-  uint8_t v = (uint8_t)((b >> shift) & 0x03u);
-
-  // If it straddles a byte boundary (shift==7), pull next byte's LSB.
-  if (shift == 7u) {
-    uint8_t b2 = pgm_read_byte(&emergencyPayload[base + byteIndex + 1u]);
-    v = (uint8_t)(((b >> 7) | ((b2 & 0x01u) << 1)) & 0x03u);
-  }
-  return v;
-}
-
 bool loadInternalPatternIntoMemory(uint8_t pid) {
-  initEmergencyOffsetsOnce();
   if (pid >= EMERGENCY_PATTERN_COUNT) return false;
 
   patEventCount   = 0;
@@ -85,9 +39,13 @@ bool loadInternalPatternIntoMemory(uint8_t pid) {
   patLoopLenTicks = 0;
   patLoaded       = false;
 
-  uint16_t base = emergencyOffsetsRam[pid];
-  uint8_t stepsInBar = pgm_read_byte(&emergencyPayload[base + 1]);
-  if (stepsInBar == 0) return false;
+  uint16_t base = pgm_read_word(&emergencyOffsets[pid]);
+  const uint8_t *record = emergencyPayload + base;
+  uint8_t stepsInBar = pgm_read_byte(record);
+  if (stepsInBar == 0 || (stepsInBar & 3u)) return false;
+  uint16_t slotMask = pgm_read_byte(record + 1);
+  slotMask |= (uint16_t)pgm_read_byte(record + 2) << 8;
+  uint8_t stride = stepsInBar >> 2;
 
   // IMPORTANT:
   // The emergency payload encodes **1 bar** patterns (variable steps per bar).
@@ -104,8 +62,13 @@ bool loadInternalPatternIntoMemory(uint8_t pid) {
     if (baseTick32 > barTicks) baseTick32 = barTicks;
     uint16_t baseTick = (uint16_t)baseTick32;
 
-    for (uint8_t slot = 0; slot < EMERGENCY_SLOTS; slot++) {
-      uint8_t acc = emergencyGet2bit(pid, slot, step, stepsInBar);
+    const uint8_t *grid = record + 3 + (step >> 2);
+    uint16_t mask = slotMask;
+    uint8_t shift = (step & 3u) * 2u;
+    for (uint8_t slot = 0; slot < EMERGENCY_SLOTS; slot++, mask >>= 1) {
+      if (!(mask & 1u)) continue;
+      uint8_t acc = (pgm_read_byte(grid) >> shift) & 3u;
+      grid += stride;
       if (acc == 0) continue;
       if (patEventCount >= PAT_MAX_EVENTS) continue;
 
