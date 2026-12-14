@@ -368,7 +368,7 @@ bool buildCurrentPatternFilePath(char *outPath, size_t outSize) {
     return false;
   }
 
-  snprintf(outPath, outSize, "/PATTERNS/%s.ADP", base);
+  arduleFormat(outPath, outSize, "/PATTERNS/%s.ADP", base);
   return true;
 }
 
@@ -381,7 +381,7 @@ bool buildCurrentSongFilePath(char *outPath, size_t outSize) {
   if (songsFileCursor >= (int16_t)count) songsFileCursor = count - 1;
 
   const char *subdir = (songsRootCursor == 0) ? "/SONGS/DRUM/" : "/SONGS/MULTI/";
-  snprintf(outPath, outSize, "%s%s.%s", subdir, arr[songsFileCursor].base,
+  arduleFormat(outPath, outSize, "%s%s.%s", subdir, arr[songsFileCursor].base,
            arr[songsFileCursor].isAds ? "ADS" : "MID");
   currentSongIsADS = arr[songsFileCursor].isAds;
   return true;
@@ -663,7 +663,7 @@ bool openCurrentMidiSongFile() {
     return false;
   }
 
-  if (div & 0x8000) {
+  if (div == 0 || (div & 0x8000)) {
     playFile.close();
     return false;
   }
@@ -680,7 +680,8 @@ bool openCurrentMidiSongFile() {
     return false;
   }
 
-  usPerQuarter = 60000000UL / (uint32_t)previewBpm;
+  songNativeQuarterUs = 500000UL; // SMF default before tempo events
+  usPerQuarter = scaleBpm32(songNativeQuarterUs, songReferenceBpm, (uint16_t)previewBpm);
   if (usPerQuarter == 0) usPerQuarter = 1;
   usPerTick = usPerQuarter / (uint32_t)midiPPQ;
   if (usPerTick == 0) usPerTick = 1;

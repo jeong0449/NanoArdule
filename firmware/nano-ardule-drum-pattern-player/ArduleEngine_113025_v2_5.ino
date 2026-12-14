@@ -283,8 +283,7 @@ struct AdsEvent {
   uint8_t  d2;
 };
 
-static uint32_t adsStartUs = 0;     // micros() at playback start
-static uint32_t adsNextAbsUs = 0;   // next event absolute time (us from start)
+static uint32_t adsPreviousTick = 0; // last scheduled absolute tick
 static AdsEvent adsNextEv;
 static bool     adsHaveNext = false;
 
@@ -335,8 +334,8 @@ if ((adsNextEv.status & 0x80) == 0) {
     adsNextEv.status = (uint8_t)((adsNextEv.status & 0xF0) | (adsChannel & 0x0F));
   }
 
-  adsNextAbsUs = adsNextEv.tick * usPerTick;
-  nextEventUs  = adsStartUs + adsNextAbsUs;
+  nextEventUs += (adsNextEv.tick - adsPreviousTick) * usPerTick;
+  adsPreviousTick = adsNextEv.tick;
   adsHaveNext  = true;
   adsEventsRead++;
   return true;
@@ -379,24 +378,45 @@ bool openCurrentAdsSongFile() {
   if (adsPpq < 24) adsPpq = 24;
 
   midiPPQ      = adsPpq;
-  usPerQuarter = 60000000UL / (uint32_t)adsBpm;
+  usPerQuarter = 60000000UL / (uint32_t)previewBpm;
   if (usPerQuarter == 0) usPerQuarter = 1;
   usPerTick    = usPerQuarter / (uint32_t)midiPPQ;
   if (usPerTick == 0) usPerTick = 1;
 
-  previewBpm = adsBpm; // UI only
-  updateBeatTimingFromBpm();
+  // Keep the user-selected BPM.
 
   adsEventsRead = 0;
   adsHaveNext   = false;
   endOfTrack    = false;
 
-  adsStartUs = micros();
+  adsPreviousTick = 0;
+  nextEventUs = micros();
 
   if (!readNextAdsEvent()) {
     endOfTrack = true;
   }
   return true;
+}
+
+// Change only the remaining wait; do not restart the song or re-read SD.
+void changeSongBpm(int8_t delta) {
+  if (previewBpm <= 0) return;
+  int16_t oldBpm = previewBpm;
+  int16_t newBpm = constrain(oldBpm + delta, 20, 300);
+  if (newBpm == oldBpm) return;
+  previewBpm = newBpm;
+  if (playSource != PLAY_SRC_SONG || !playFileOpen) return;
+  uint32_t now = (playState == PLAYSTATE_PAUSED) ? songPauseStartUs : micros();
+  uint32_t oldTick = usPerTick;
+  usPerQuarter = currentSongIsADS ? 60000000UL / (uint16_t)newBpm :
+    scaleBpm32(songNativeQuarterUs, songReferenceBpm, (uint16_t)newBpm);
+  usPerTick = usPerQuarter / (uint32_t)midiPPQ;
+  if (!usPerTick) usPerTick = 1;
+  int32_t remaining = (int32_t)(nextEventUs - now);
+  if ((currentSongIsADS ? adsHaveNext : haveNextEvent) && remaining > 0 && oldTick) {
+    nextEventUs = now + scaleBpm32((uint32_t)remaining, (uint16_t)oldBpm, (uint16_t)newBpm);
+  }
+  updateBeatTimingFromBpm();
 }
 
 void serviceAdsPlayback() {
@@ -516,7 +536,7 @@ void advanceAutoPatternPreview() {
 }
 
 void startSongPlayback() {
-  if (!sdOK) return;
+  if (!sdOK || previewBpm < 20 || previewBpm > 300) return;
   if (!buildCurrentSongFilePath(currentFilePath, sizeof(currentFilePath))) return;
   if (currentSongIsADS) {
     if (!openCurrentAdsSongFile()) return;
@@ -707,9 +727,11 @@ void serviceSongPlayback() {
         for (uint32_t i=3; i<len; i++) readFileByte(playFile);
 
         if (t > 0) {
-          usPerQuarter = t;
+          songNativeQuarterUs = t;
+          usPerQuarter = scaleBpm32(t, songReferenceBpm, (uint16_t)previewBpm);
           usPerTick    = usPerQuarter / (uint32_t)midiPPQ;
           if (usPerTick == 0) usPerTick = 1;
+          updateBeatTimingFromBpm();
         }
       } else {
         // 기타 Meta 이벤트
