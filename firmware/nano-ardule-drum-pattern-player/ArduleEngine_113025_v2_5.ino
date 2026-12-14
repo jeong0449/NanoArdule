@@ -185,6 +185,17 @@ void sendMidiMessage2(uint8_t st, uint8_t d1) {
   sendMidiByte(d1);
 }
 
+// Shared channel-message dispatch for PATTERN, ADS and MIDI SONG.
+static __attribute__((noinline)) void emitChannelMessage(uint8_t status, uint8_t d1, uint8_t d2) {
+  uint8_t type = status & 0xF0;
+  if (type == 0x80 || type == 0x90 || type == 0xA0 ||
+      type == 0xB0 || type == 0xE0) {
+    sendMidiMessage3(status, d1, d2);
+  } else if (type == 0xC0 || type == 0xD0) {
+    sendMidiMessage2(status, d1);
+  }
+}
+
 void sendMidiPanic() {
   for (uint8_t ch = 0; ch < 16; ch++) {
     sendMidiMessage3(0xB0 | ch, 120, 0);
@@ -437,15 +448,7 @@ void serviceAdsPlayback() {
 
   if ((int32_t)(nowUs - nextEventUs) < 0) return;
 
-  uint8_t status = adsNextEv.status;
-  uint8_t type   = status & 0xF0;
-
-  if (type == 0x80 || type == 0x90 || type == 0xA0 ||
-      type == 0xB0 || type == 0xE0) {
-    sendMidiMessage3(status, adsNextEv.d1, adsNextEv.d2);
-  } else if (type == 0xC0 || type == 0xD0) {
-    sendMidiMessage2(status, adsNextEv.d1);
-  }
+  emitChannelMessage(adsNextEv.status, adsNextEv.d1, adsNextEv.d2);
 
   adsHaveNext = false;
 
@@ -491,33 +494,9 @@ void startAutoPatternPreview() {
 void advanceAutoPatternPreview() {
   if (!previewAllMode) return;
 
-  if (genreCount == 0) {
-    previewAllMode   = false;
-    previewLoopCount = 0;
-    sendMidiPanic();
-    playSource = PLAY_SRC_NONE;
-    stopBeatEngine(true);
-    uiMode = UIMODE_PAT_LIST;
-    showPatternListScreen();
-    return;
-  }
-
-  uint8_t gidx = currentGenreIndex;
-  uint8_t cnt  = genres[gidx].count;
-  if (cnt == 0) {
-    previewAllMode   = false;
-    previewLoopCount = 0;
-    sendMidiPanic();
-    playSource = PLAY_SRC_NONE;
-    stopBeatEngine(true);
-    uiMode = UIMODE_PAT_LIST;
-    showPatternListScreen();
-    return;
-  }
-
+  uint8_t cnt = genreCount ? genres[currentGenreIndex].count : 0;
   int16_t next = patListCursor + 1;
-  if (next >= (int16_t)cnt) {
-    // 마지막 패턴까지 돌았으면 PREVIEW ALL 종료, 리스트로 복귀
+  if (cnt == 0 || next >= (int16_t)cnt) {
     previewAllMode   = false;
     previewLoopCount = 0;
     sendMidiPanic();
@@ -646,19 +625,16 @@ void servicePatternPlayback() {
     uint8_t st   = patEvents[patEventIndex].status;
     uint8_t d1   = patEvents[patEventIndex].d1;
     uint8_t d2   = patEvents[patEventIndex].d2;
-    uint8_t type = st & 0xF0;
-
-    if (type == 0x80 || type == 0x90 || type == 0xA0 ||
-        type == 0xB0 || type == 0xE0) {
-      sendMidiMessage3(st, d1, d2);
-    } else if (type == 0xC0 || type == 0xD0) {
-      sendMidiMessage2(st, d1);
-    }
+    emitChannelMessage(st, d1, d2);
 
     patEventIndex++;
     emitted++;
     if (emitted >= MAX_EVENTS_PER_SERVICE) break;
   }
+}
+
+static __attribute__((noinline)) void skipSongBytes(uint32_t len) {
+  for (uint32_t i = 0; i < len; i++) readFileByte(playFile);
 }
 
 void serviceSongPlayback() {
@@ -713,7 +689,7 @@ void serviceSongPlayback() {
 
       if (type == 0x2F) {
         // End of Track
-        for (uint32_t i=0; i<len; i++) readFileByte(playFile);
+        skipSongBytes(len);
         haveNextEvent = false;
         return;
       } else if (type == 0x51 && len == 3 && playSource == PLAY_SRC_SONG) {
@@ -724,7 +700,6 @@ void serviceSongPlayback() {
           if (b < 0) break;
           t = (t << 8) | (uint8_t)b;
         }
-        for (uint32_t i=3; i<len; i++) readFileByte(playFile);
 
         if (t > 0) {
           songNativeQuarterUs = t;
@@ -735,7 +710,7 @@ void serviceSongPlayback() {
         }
       } else {
         // 기타 Meta 이벤트
-        for (uint32_t i=0; i<len; i++) readFileByte(playFile);
+        skipSongBytes(len);
       }
 
       haveNextEvent = false;
@@ -744,7 +719,7 @@ void serviceSongPlayback() {
     else if (status == 0xF0 || status == 0xF7) {
       // SysEx 이벤트 건너뛰기
       uint32_t len = readVariableLength(playFile);
-      for (uint32_t i=0; i<len; i++) readFileByte(playFile);
+      skipSongBytes(len);
       haveNextEvent = false;
       return;
     } else {
@@ -774,14 +749,7 @@ void serviceSongPlayback() {
     if (d2 < 0) { endOfTrack = true; handleEndOfTrackEvent(); return; }
   }
 
-  if (type == 0x80 || type == 0x90 || type == 0xA0 ||
-      type == 0xB0 || type == 0xE0) {
-    if (need2) {
-      sendMidiMessage3(status, (uint8_t)d1, (uint8_t)d2);
-    }
-  } else if (type == 0xC0 || type == 0xD0) {
-    sendMidiMessage2(status, (uint8_t)d1);
-  }
+  emitChannelMessage(status, (uint8_t)d1, (uint8_t)d2);
 
   haveNextEvent = false;
 }
