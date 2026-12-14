@@ -1,90 +1,145 @@
-# Nano Ardule v2.5 — Firmware Optimization Report
+# Nano Ardule v2.5 — Making the Firmware Smaller
 
-- Date: 2026-12-14
-- Target: Arduino Nano Every (ATmega4809)
-- Data format: ADx v2.2
-- Status: Eight optimization stages completed; full regression testing pending
+**Date:** 2026-12-14  
+**Hardware:** Arduino Nano Every (ATmega4809)  
+**Data format:** ADx v2.2  
+**Status:** Optimization completed; full regression testing pending
 
-## 1. Background and objectives
+## 1. Why did we need to optimize the firmware?
 
-During source-based preparation of the user manual, a problem was identified in SONG BPM control: the selected tempo could be overwritten during screen refresh. Correcting this behavior and reducing redundant SD accesses (F01 and O01 in the Known Issues document) increased the firmware size to 50,292 bytes, exceeding the available 49,152 bytes of program storage.
+While writing a user manual from the existing source code, we discovered a problem: the tempo selected by the user in SONG mode could be overwritten when the LCD screen was refreshed. We also wanted to avoid unnecessary SD card reads (F01 and O01 in the Known Issues document).
 
-The optimization objectives were to retain existing functionality and ADx v2.2 compatibility, reduce Flash usage to 45,000 bytes or less, and reduce global SRAM usage to 3,816 bytes or less. Migration to ADx v2.3 was deliberately excluded from this work.
+After making these changes, the firmware grew to 50,292 bytes. Unfortunately, the Arduino Nano Every has only 49,152 bytes of Flash memory. The improved firmware was too large to fit.
 
-## 2. Optimization history
+Rather than remove useful features, we decided to make the existing firmware more compact. We set two targets: no more than 45,000 bytes of Flash and 3,816 bytes of global SRAM. We also intended to retain the existing ADx v2.2 format and functionality.
 
-The following table records the reported Arduino IDE compilation results. All sizes are in bytes. Savings are relative to the preceding stage.
+## 2. Two kinds of memory
 
-| Stage | Main change | Flash | Flash saved | Global SRAM | SRAM saved |
-|---|---|---:|---:|---:|---:|
-| Original v2.5 | Before BPM fix | 48,636 | — | 4,338 | — |
-| Baseline | F01/O01 patch before optimization | 50,292 | — | 4,344 | — |
-| 1 | Compact arithmetic and string formatting | 48,796 | 1,496 | 4,344 | 0 |
-| 2 | Consolidate LCD output routines | 48,283 | 513 | 4,344 | 0 |
-| 3 | Compress INTERNAL pattern index | 46,999 | 1,284 | 4,344 | 0 |
-| 4 | Compact GM drum names and MIDI chunk parsing | 46,623 | 376 | 4,344 | 0 |
-| 5 | Consolidate playback engine logic | 46,429 | 194 | 4,344 | 0 |
-| 6 | Consolidate MIDI header parsing | 46,331 | 98 | 4,344 | 0 |
-| 7 | Share DRUM/MULTI song list buffer | 46,133 | 198 | 3,815 | 529 |
-| 8 | Compress INTERNAL pattern payload losslessly | 44,975 | 1,158 | 3,730 | 85 |
-| **Total savings from baseline** | | | **5,317** | | **614** |
+The Nano Every has two important memory resources:
 
-## 3. Technical changes
+- **Flash (48 KiB):** stores the program and constant data, including built-in drum patterns.
+- **SRAM (6 KiB):** working memory used for variables, lists, buffers and temporary calculations while the program runs.
 
-### 3.1 Compact arithmetic and formatting (stage 1)
+Think of Flash as a bookshelf and SRAM as a workbench. A smaller program leaves room on the bookshelf for future features. Using fewer permanent buffers leaves more space on the workbench for temporary work.
 
-Replace selected 64-bit arithmetic operations with bounded 32-bit calculations and use lightweight formatting routines instead of general-purpose formatting where practical. Preserve tempo scaling and LCD formatting behavior. Future changes must account for intermediate overflow, zero denominators, rounding and output buffer limits.
+## 3. Eight small steps toward a smaller firmware
 
-### 3.2 LCD output consolidation (stage 2)
+### Step 1 — Use simpler calculations and text formatting
 
-Share repeated LCD output and formatting routines across menu and playback screens. The intended user interface and controls remain unchanged.
+An 8-bit microcontroller needs extra instructions to perform large integer calculations. Where the numerical range permits it, selected 64-bit calculations were replaced with 32-bit calculations. A lightweight text formatter also replaced more general formatting routines where practical.
 
-### 3.3 INTERNAL pattern index (stage 3)
+The aim was to retain the same tempo calculations and LCD output without carrying unnecessary code. Overflow, division by zero, rounding and buffer boundaries still need careful attention.
 
-Reduce redundant metadata in the index of 42 built-in patterns. Reconstruct display information from compact pattern codes and obtain step information from the pattern data where appropriate. Preserve pattern identity and ordering.
+**Flash saved: 1,496 bytes.**
 
-### 3.4 GM drum names and MIDI chunk parsing (stage 4)
+### Step 2 — Share LCD display routines
 
-Use compact storage and direct indexing for the contiguous GM percussion note range (35–81). Consolidate repeated MIDI chunk identifier checks.
+Many screens perform similar tasks, such as displaying two lines of text or showing a tempo value. Instead of keeping separate copies of similar instructions, we consolidated common display routines. The intended screen layout and controls remain unchanged.
 
-### 3.5 Playback engine consolidation (stage 5)
+**Flash saved: 513 bytes.**
 
-Share common MIDI channel-message emission and playback handling routines across playback paths. This is a code-size optimization, not evidence that all playback state-management defects have been resolved.
+### Step 3 — Make the built-in pattern catalogue smaller
 
-### 3.6 MIDI header parsing (stage 6)
+Nano Ardule contains 42 INTERNAL drum patterns. Their catalogue originally stored several pieces of information that could be derived from the pattern code or the pattern data itself.
 
-Consolidate MIDI file and track header parsing used for tempo preview and playback. This does not introduce full MIDI Type 1 support.
+By storing less redundant information and reconstructing it when needed, we reduced the catalogue size without intending to change the pattern names or order.
 
-### 3.7 Shared song list buffer (stage 7)
+**Flash saved: 1,284 bytes.**
 
-DRUM and MULTI song lists are mutually exclusive in the user interface. Replace their separate SRAM buffers with a single shared list and count. Load the appropriate list when entering the corresponding folder rather than retaining both lists simultaneously. The intended per-folder capacity remains unchanged.
+### Step 4 — Simplify drum names and MIDI identifiers
 
-This stage reduced global SRAM usage by 529 bytes. Future code must not assume that both lists are simultaneously resident in memory.
+General MIDI percussion notes 35–81 form a continuous range. This allows the firmware to look up drum names directly by their note number rather than store a separate note number with every name. Repeated checks for MIDI chunk identifiers were also consolidated.
 
-### 3.8 Lossless INTERNAL payload compression (stage 8)
+**Flash saved: 376 bytes.**
 
-Use a slot mask to represent active percussion slots and omit unused slot data from the built-in pattern representation. Store precomputed pattern offsets in program memory rather than constructing an offset table in SRAM.
+### Step 5 — Share playback instructions
 
-The reported payload analysis yielded 1,944 bytes before compression and 727 bytes afterward, plus an 84-byte offset table (811 bytes total). The reported offline round-trip check covered all 42 patterns and 663 percussion events. These are development-session verification records, not an independently repeated source audit for this report.
+Different playback modes send similar MIDI messages. Common message-sending and playback routines were brought together to reduce duplicated instructions.
 
-The actual compilation result showed savings of 1,158 bytes of Flash and 85 bytes of global SRAM. This representation is INTERNAL-specific and does not change the external ADP v2.2 file format.
+This makes the program smaller, but does not by itself prove that every playback or pause/resume bug has been fixed.
 
-## 4. Final memory usage
+**Flash saved: 194 bytes.**
 
-| Metric | Baseline after BPM fix | Final | Savings | Final headroom |
+### Step 6 — Read MIDI headers in a common way
+
+The firmware reads MIDI headers both to preview the tempo and to prepare playback. Sharing the header-reading routines avoids keeping multiple versions of similar code.
+
+This change does not add full support for MIDI Type 1 files.
+
+**Flash saved: 98 bytes.**
+
+### Step 7 — Reuse the same working memory for DRUM and MULTI
+
+The user can browse either the DRUM folder or the MULTI folder, but not both at once. Previously, the firmware kept separate song lists in SRAM. Now it uses one shared list and loads the appropriate folder when the user enters it.
+
+It is like using one notebook for two tasks that are never performed simultaneously. The intended capacity of each folder remains unchanged, but future code must not assume both lists are available at once.
+
+**Flash saved: 198 bytes. SRAM saved: 529 bytes.**
+
+### Step 8 — Store only the drum slots that are actually used
+
+A drum pattern does not necessarily use every available percussion slot. A slot mask records which slots are active, allowing unused slot data to be omitted. For example, if only kick, snare and hi-hat are used, the mask identifies those slots and the other slots need no corresponding data in the compact representation.
+
+The reported internal payload shrank from 1,944 to 727 bytes. An additional 84-byte offset table in Flash makes individual patterns accessible without building that table in SRAM. The intended compression is lossless: the original musical information is retained. This internal representation does not change external ADP v2.2 files.
+
+The development record reports an offline round-trip check of 42 patterns and 663 percussion events; that check was not independently repeated for this document.
+
+**Flash saved: 1,158 bytes. SRAM saved: 85 bytes.**
+
+## 4. What did we achieve?
+
+The following figures are the reported Arduino IDE compilation results, in bytes. Savings in each row are relative to the previous build.
+
+| Build | Flash | Flash saved | Global SRAM | SRAM saved |
 |---|---:|---:|---:|---:|
-| Flash (49,152 B available) | 50,292 | 44,975 | 5,317 (10.57%) | 4,177 |
-| Global SRAM (6,144 B available) | 4,344 | 3,730 | 614 (14.13%) | 2,414 |
+| Original v2.5 | 48,636 | — | 4,338 | — |
+| BPM fix, before optimization | 50,292 | — | 4,344 | — |
+| Step 1 | 48,796 | 1,496 | 4,344 | 0 |
+| Step 2 | 48,283 | 513 | 4,344 | 0 |
+| Step 3 | 46,999 | 1,284 | 4,344 | 0 |
+| Step 4 | 46,623 | 376 | 4,344 | 0 |
+| Step 5 | 46,429 | 194 | 4,344 | 0 |
+| Step 6 | 46,331 | 98 | 4,344 | 0 |
+| Step 7 | 46,133 | 198 | 3,815 | 529 |
+| Step 8 | 44,975 | 1,158 | 3,730 | 85 |
+| **Total savings from BPM-fix build** | | **5,317** | | **614** |
 
-Both targets were achieved. Final Flash usage is 91.50% and global SRAM usage is 60.71%. Compared with the original v2.5 firmware before the BPM fix, the final build uses 3,661 fewer bytes of Flash and 608 fewer bytes of global SRAM.
+Both targets were achieved. The final firmware occupies 91.50% of Flash and 60.71% of SRAM (global variables).
 
-The SRAM headroom reported by the compiler is not a measurement of peak runtime stack or heap usage.
+| Memory | Capacity | Final usage | Remaining |
+|---|---:|---:|---:|
+| Flash | 49,152 | 44,975 | 4,177 |
+| SRAM | 6,144 | 3,730 | 2,414 |
 
-## 5. Git history
+Compared with the original v2.5, before the BPM fix, the firmware now uses 3,661 fewer bytes of Flash and 608 fewer bytes of global SRAM. In other words, we improved the tempo control and still ended up with a smaller program.
 
-The following commit identifiers were confirmed in the development session:
+The compiler's remaining SRAM figure is not a measurement of peak runtime memory usage: the stack and any dynamic allocations also need space.
 
-| Stage | Commit | Description |
+## 5. Why stop at eight steps?
+
+A ninth step was considered: removing potentially unused SD card write support. However, changing the standard SD library could introduce compatibility and maintenance problems. Since both memory targets had already been met, we decided to keep the standard library and stop optimizing.
+
+The goal is a reliable drum player, not simply the smallest possible program.
+
+## 6. What has been tested, and what remains?
+
+All eight optimized builds compiled successfully according to the development records. Upload read-back verification succeeded for steps 5 and 6 despite recoverable programmer communication errors. Selected intermediate builds also operated normally.
+
+However, full regression testing of the final build remains necessary. This includes PATTERNS (SGL/ALL), SONGS (DRUM/MULTI and MIDI/ADS), tempo changes before and during playback and pause, METRONOME, SETTINGS, and all INTERNAL patterns, including operation without an SD card. Empty lists, malformed files, long-running playback and state transitions also require testing.
+
+Intermittent SD initialization failures and programmer communication errors were observed; their causes remain undetermined.
+
+Memory optimization is not the same as bug fixing. F01 and O01 were the intended functional fixes. INTERNAL playback already existed and was made more compact. Other issues should continue to be tracked in the Known Issues document.
+
+## 7. Where do we go next?
+
+The extra memory gives us room to address outstanding defects and establish a stable ADx v2.2 firmware baseline. After that, we can move to ADx v2.3-only development, retaining useful optimization techniques while reconsidering format-specific structures.
+
+The user manual describes how to operate the device. The Known Issues document tracks what needs fixing. This report explains why and how we reduced memory usage.
+
+## Appendix — Git history
+
+| Step | Confirmed commit | Description |
 |---|---|---|
 | 3 | `5fbb10c` | Compress internal emergency pattern index |
 | 4 | `e2defdb` | Optimize drum names and MIDI header parsing |
@@ -93,27 +148,6 @@ The following commit identifiers were confirmed in the development session:
 | 7 | `ceb3df8` | Share song list buffer to reduce SRAM usage |
 | 8 | Pending confirmation | Compress internal pattern payload losslessly |
 
-Stages 1–3 also involved integration commits; consult the repository history for the complete sequence. The stage 8 compilation was confirmed, but its commit identifier was not available when this report was prepared.
+Steps 1–3 also involved integration commits; see the repository history for the complete sequence.
 
-## 6. Validation and limitations
-
-- All eight optimized builds have reported successful compilation on the Nano Every target.
-- Upload read-back verification was reported successful for stages 5 and 6 despite recoverable programmer communication errors.
-- Normal operation was reported for selected intermediate builds; this is not a complete regression test of the final build.
-- Intermittent SD initialization failures and programmer communication errors were observed during development. Their root causes have not been established.
-- Final regression testing should cover PATTERNS (SGL/ALL), SONGS (DRUM/MULTI, MIDI/ADS), BPM changes before and during playback and pause, METRONOME, SETTINGS, and all INTERNAL patterns, including operation without an SD card.
-- Empty lists, malformed files, long-running playback and playback state transitions require separate validation.
-
-## 7. Decision to conclude optimization
-
-A ninth stage involving possible removal of unused SD write support was considered but not pursued. Both memory targets had already been achieved, and modifying the SD library would introduce additional compatibility, stability and maintenance risks. Retaining the standard library is preferable at this stage.
-
-## 8. Remaining work and ADx v2.3 migration
-
-Maintain the Known Issues document separately from this report. F01 and O01 were the intended functional fixes; the optimization work does not establish that all other listed issues are resolved. INTERNAL playback was found to have an existing implementation and was optimized rather than newly introduced.
-
-Complete regression testing and address outstanding functional defects before establishing a stable ADx v2.2 firmware baseline. Preserve the useful optimization techniques during subsequent ADx v2.3-only development, while reassessing format-specific data structures and decoding logic.
-
-## 9. Documentation scope
-
-This report records the optimization decisions and compilation measurements from the 2026-12-14 development session. It is a technical development record, not a user manual or a comprehensive verification report. Implementation descriptions are based on the recorded patch history; the complete final source tree was not independently re-audited for this document.
+*Documentation note: This report is based on the recorded development session of December 14, 2026. The final source tree has not been independently re-audited. The step 8 commit identifier and complete regression test results were not available in the original report.*
