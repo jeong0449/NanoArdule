@@ -21,16 +21,37 @@ For design rationale and firmware behavior, refer to the main [`README`](../READ
 
 ## Notes on Special Pins
 
-### UART RX/TX and Jumper Isolation
+### UART RX/TX and Jumper Isolation (Connector 4)
 
-Pins **D0 (RX)** and **D1 (TX)** are used for **MIDI IN** and **MIDI OUT**.
-On the classic Arduino Nano, these pins are shared with the USB serial interface used for firmware upload.
+Pins **D0 (RX)** and **D1 (TX)** are used for
+**MIDI IN** and **MIDI OUT**, respectively.
+On the classic Arduino Nano, these pins are shared
+with the USB-to-serial interface used for firmware upload.
 
-To avoid conflicts during upload, the MIDI connection to D0/D1 is routed through jumper headers:
-- During firmware upload, the jumpers are disconnected
-- After upload, the jumpers are reconnected for normal MIDI operation
+Connector (4) is a 5-pin jumper header.
+The pins are numbered **1 through 5 from left to right**,
+as shown in the wiring diagram.
 
-This workaround is **not required** when using the **Arduino Nano Every**, employs a separate USB interface and does not share D0/D1 with USB serial communication.
+- Pins 1–2: TX (MIDI OUT) jumper
+- Pin 3: NC (No Connection)
+- Pins 4–5: RX (MIDI IN) jumper
+
+For normal MIDI operation, both jumper pairs (1–2 and 4–5)
+must be connected. Pin 3 must remain unconnected.
+
+Before uploading firmware to a classic Arduino Nano,
+remove the RX jumper (pins 4–5) to prevent signal
+contention between the MIDI IN circuit and the
+USB-to-serial interface.
+The TX jumper (pins 1–2) may remain connected.
+
+After uploading, reinstall the RX jumper to restore
+normal MIDI operation.
+
+This workaround is **not required** when using the
+**Arduino Nano Every**, which uses a separate UART
+for USB serial communication.
+Both jumpers may remain connected during firmware upload.
 
 ### A6 (PART SELECT Button)
 
