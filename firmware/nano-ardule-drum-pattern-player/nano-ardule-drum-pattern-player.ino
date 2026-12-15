@@ -645,8 +645,11 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
     internalCursor = 0;
     internalBrowserActive = true;
     uiMode = UIMODE_PAT_LIST;
-        if (patternsFreshEntry) patListCursor = 0;
-        patternsFreshEntry = false;
+    patListCursor = 0;
+    previewAllMode = false;
+    previewLoopCount = 0;
+    stopMetronome();
+    patternsFreshEntry = false;
         showPatternListScreen();
   }
 
@@ -1073,7 +1076,6 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
             if (internalBrowserActive) {
               // Internal patterns: do NOT auto-play on list entry; play starts only here.
               startInternalPatternPlayback(internalCursor);
-              internalModePlaying = true;
             } else {
               startSinglePatternPlayback();
             }
@@ -1087,40 +1089,34 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
         showPatternPlayScreen();
       }
 
-      // --- 프리뷰 ALL 모드일 때: D7/D8로 패턴 넘기기 ---
-      if (previewAllMode) {
-        if (bpmUpClick || bpmDnClick) {
-          int16_t dir = 0;
-          if (bpmUpClick) dir = 1;
-          if (bpmDnClick) dir = -1;
-
-          if (dir != 0 && genreCount > 0) {
-            uint8_t cnt = genres[currentGenreIndex].count;
-            if (cnt > 0) {
-              patListCursor += dir;
-              if (patListCursor < 0)             patListCursor = 0;
-              if (patListCursor >= (int16_t)cnt) patListCursor = cnt - 1;
-              previewLoopCount = 0;
-              showPatternPlayScreen();
-              startSinglePatternPlayback();
-            }
+      // F09: previous/next pattern, wrapping within the current list.
+      // READY stays READY; PLAYING or PAUSED starts the new pattern immediately.
+      if ((bpmUpClick || bpmDnClick) && !stopClick && !playClick && !encLong) {
+        int16_t cnt = internalBrowserActive ? (int16_t)EMERGENCY_PATTERN_COUNT :
+            (sdOK && currentGenreIndex < genreCount ? genres[currentGenreIndex].count : 0);
+        if (cnt > 0) {
+          indicateButtonFeedback();
+          bool restart = playState != PLAYSTATE_IDLE;
+          if (restart) {
+            if (!internalBrowserActive) stopAllPlaybackAndReset(true);
+            internalModePlaying = false;
+            patLoaded = false;
           }
-        }
-      }
-      // --- 단일 패턴 모드일 때: D7/D8로도 BPM 변경 ---
-      else {
-        if(bpmUpClick) {
-          indicateButtonFeedback();
-          previewBpm++;
-          if (previewBpm > 300) previewBpm = 300;
-          updateBeatTimingFromBpm();
-          showPatternPlayScreen();
-        }
-        if(bpmDnClick) {
-          indicateButtonFeedback();
-          previewBpm--;
-          if(previewBpm < 20) previewBpm = 20;
-          updateBeatTimingFromBpm();
+          patListCursor += bpmUpClick ? 1 : -1;
+          if (patListCursor < 0) patListCursor = cnt - 1;
+          if (patListCursor >= cnt) patListCursor = 0;
+          previewLoopCount = 0;
+          if (internalBrowserActive) {
+            internalCursor = (uint8_t)patListCursor;
+            if (restart) startInternalPatternPlayback(internalCursor);
+          } else if (restart) {
+            startSinglePatternPlayback();
+          }
+          // Failed load: stay safely stopped and show READY rather than ALL PLAY.
+          if (restart && playState != PLAYSTATE_PLAYING) {
+            previewAllMode = false;
+            internalModePlaying = false;
+          }
           showPatternPlayScreen();
         }
       }

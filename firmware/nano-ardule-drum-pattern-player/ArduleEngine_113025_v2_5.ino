@@ -497,9 +497,9 @@ void advanceAutoPatternPreview() {
   if (cnt == 0 || next >= (int16_t)cnt) {
     previewAllMode   = false;
     previewLoopCount = 0;
-    sendMidiPanic();
-    playSource = PLAY_SRC_NONE;
-    stopBeatEngine(true);
+    stopAllPlaybackAndReset(true);
+    patLoaded = false;
+    patEventIndex = 0;
     uiMode = UIMODE_PAT_LIST;
     showPatternListScreen();
     return;
