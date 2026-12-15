@@ -25,7 +25,6 @@ static bool patFirstTick = true;
 
 // 패턴 재생에서 "직전 플레이 상태"를 기억해서
 // PAUSED → PLAYING으로 돌아올 때 루프를 깨끗이 재시작하기 위한 플래그
-static PlayState lastPatternPlayState = PLAYSTATE_IDLE;
 
 // MULTI song-start burst guard
 //
@@ -67,7 +66,6 @@ void beginLoadedPatternPlayback() {
   // 패턴 재생 + 비트/LED 엔진 시작
   playSource           = PLAY_SRC_PATTERN;
   playState            = PLAYSTATE_PLAYING;
-  lastPatternPlayState = PLAYSTATE_PLAYING;
 
   startBeatEngine();
 }
@@ -573,17 +571,7 @@ void servicePatternPlayback() {
   if (playSource != PLAY_SRC_PATTERN) return;
   if (!patLoaded)                     return;
 
-  // ★ 패턴 재생에서 PAUSE → PLAYING으로 복귀할 때
-  //    밀린 이벤트를 한꺼번에 쏟아내지 않고,
-  //    새 루프 시작처럼 다루기 위한 처리
-  if (lastPatternPlayState == PLAYSTATE_PAUSED &&
-      playState            == PLAYSTATE_PLAYING) {
-    patFirstTick   = true;
-    patEventIndex  = 0;
-    previewLoopCount = 0;  // PREVIEW ALL일 때도 깔끔하게 새로 시작
-  }
-  lastPatternPlayState = playState;
-
+  // F03: ALL resume preserves event index and loop count.
   if (playState != PLAYSTATE_PLAYING) return;
 
   uint32_t nowUs = micros();

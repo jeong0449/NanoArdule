@@ -129,7 +129,8 @@ enum UiMode : uint8_t {
   UIMODE_INTERNAL,
   UIMODE_METRO,
   UIMODE_SETTINGS,
-  UIMODE_PARAM_MENU
+  UIMODE_PARAM_MENU,
+  UIMODE_SD_RETRY
 };
 
 UiMode uiMode = UIMODE_MAIN;
@@ -172,6 +173,7 @@ uint32_t usPerQuarter   = 500000;   // 120 BPM
 uint32_t usPerTick      = 1041;
 uint32_t nextEventUs    = 0;
 uint32_t songPauseStartUs = 0;
+uint32_t patternPauseStartMs = 0; // ALL pause: LED clock
 bool     haveNextEvent  = false;
 bool     endOfTrack     = false;
 uint8_t  runningStatus  = 0;
@@ -232,6 +234,7 @@ enum MainMenuItem : uint8_t {
   MM_METRONOME,
   MM_INTERNAL,
   MM_SETTINGS,
+  MM_SD_RETRY,
   MM_COUNT
 };
 int16_t mainCursor = 0;
@@ -511,6 +514,19 @@ bool sdOK = false;
 // Beat/BPM 관련
 
 
+// R05: bounded SD initialization; call only when playback is stopped.
+static bool initSDWithRetry() {
+  sdOK = false;
+  for (uint8_t attempt = 0; attempt < 3; ++attempt) {
+    if (SD.begin(SD_CS_PIN)) {
+      sdOK = true;
+      return true;
+    }
+    if (attempt < 2) delay(250);
+  }
+  return false;
+}
+
 //////////////////// Setup ////////////////////
 void setup() {
   pinMode(ENC_A_PIN, INPUT_PULLUP);
@@ -546,28 +562,15 @@ void setup() {
   lcdPrintLines(F("Nano Ardule v2.5"), F(" Ready to Play! "));
   delay(1000);
 
-  if(SD.begin(SD_CS_PIN)) {
-    sdOK = true;
-  } else {
-    sdOK = false;
-    lcdPrintLines(F("SD INIT FAIL   "), F("INTERNAL MODE  "));
-    delay(1000);
-    uiMode = UIMODE_INTERNAL;
-  }
-
-  if(sdOK) {
-    loadPatternIndexFile();
-  }
-
+  if (initSDWithRetry()) loadPatternIndexFile();
   attachInterrupt(digitalPinToInterrupt(ENC_A_PIN), handleEncoderAInterrupt, CHANGE);
-
-  if(!sdOK) {
-    uiMode = UIMODE_INTERNAL;
-    showInternalModeScreen();
+  mainCursor = 0;
+  previewBpm = 120;
+  if (!sdOK) {
+    uiMode = UIMODE_SD_RETRY;
+    lcdPrintLines(F("SD INIT FAIL"), F("ENC:Retry STOP"));
   } else {
     uiMode = UIMODE_MAIN;
-    mainCursor = 0;
-    previewBpm = 120;
     showMainMenuScreen();
   }
 
@@ -686,7 +689,12 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       }
       if(encClick) {
         indicateButtonFeedback();
-        if(mainCursor == MM_PATTERNS) {
+        if (mainCursor == MM_SD_RETRY ||
+            (!sdOK && (mainCursor == MM_PATTERNS || mainCursor == MM_SONGS)) ||
+            (mainCursor == MM_PATTERNS && genreCount == 0)) {
+          uiMode = UIMODE_SD_RETRY;
+          lcdPrintLines(F("SD Retry?"), F("ENC:Retry STOP"));
+        } else if(mainCursor == MM_PATTERNS) {
           uiMode = UIMODE_PAT_GEN;
           patGenreCursor = 0;
           currentGenreIndex = 0;
@@ -721,6 +729,34 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
           settingsUiMode = SETTINGS_UI_MENU;
           settingsCursor = 0;
           showSettingsMenuScreen();
+        }
+      }
+      break;
+
+    case UIMODE_SD_RETRY:
+      if (stopClick) {
+        uiMode = UIMODE_MAIN;
+        showMainMenuScreen();
+      } else if (encClick) {
+        stopAllPlaybackAndReset(true);
+        stopMetronome();
+        internalModePlaying = false;
+        internalBrowserActive = false;
+        pendingIndexPrewarm = false;
+        invalidatePatternBaseCache();
+        genreCount = 0;
+        patternCount = 0;
+        songCount = 0;
+        lcdPrintLines(F("SD Initializing"), F("Please wait"));
+        if (initSDWithRetry()) {
+          loadPatternIndexFile();
+          if (genreCount) lcdPrintLines(F("SD INIT OK"), F("Returning..."));
+          else lcdPrintLines(F("SD INIT OK"), F("No genres"));
+          delay(600);
+          uiMode = UIMODE_MAIN;
+          showMainMenuScreen();
+        } else {
+          lcdPrintLines(F("SD INIT FAIL"), F("ENC:Retry STOP"));
         }
       }
       break;
@@ -984,9 +1020,18 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       // --- 인코더: 항상 BPM 조절 ---
       if (delta != 0) {
         int16_t step = (delta > 0 ? 1 : -1);
+        int16_t oldBpm = previewBpm;
         previewBpm += step;
         if (previewBpm < 20)  previewBpm = 20;
         if (previewBpm > 300) previewBpm = 300;
+        if (previewAllMode && playState == PLAYSTATE_PAUSED && previewBpm != oldBpm) {
+          // Keep the frozen musical position when changing tempo.
+          patLoopStartUs = songPauseStartUs - scaleBpm32(
+              songPauseStartUs - patLoopStartUs, oldBpm, previewBpm);
+          int32_t remaining = (int32_t)(nextBeatMs - patternPauseStartMs);
+          nextBeatMs = patternPauseStartMs + (remaining > 0 ?
+              scaleBpm32((uint32_t)remaining, oldBpm, previewBpm) : 0);
+        }
         updateBeatTimingFromBpm();
         showPatternPlayScreen();
       }
@@ -1009,8 +1054,14 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
           if (playState == PLAYSTATE_PLAYING) {
             // PAUSE must silence any sustained notes immediately.
             // (All Sound Off + All Notes Off + Sustain Off)
+            songPauseStartUs = micros(); // shared clock; SONG and ALL are exclusive
+            patternPauseStartMs = millis();
+            sendMidiPanic();
+            clearBeatLeds();
             playState = PLAYSTATE_PAUSED;
           } else if (playState == PLAYSTATE_PAUSED) {
+            patLoopStartUs += micros() - songPauseStartUs;
+            nextBeatMs += millis() - patternPauseStartMs;
             playState = PLAYSTATE_PLAYING;
           } else {
             // IDLE이면 프리뷰 ALL 다시 시작
