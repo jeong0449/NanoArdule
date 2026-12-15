@@ -1,31 +1,37 @@
 # Nano Ardule — Arduino Nano-based MIDI/Drum Player
 
-> **🚧 Repository Refactoring in Progress (Since August 2026)**
+> **🚧 Repository Refactoring and Firmware Development in Progress (Since August 2026)**
 >
 > Nano Ardule is being reorganized as a **firmware-centered embedded playback project**.
 > Pattern creation, analysis, editing, arrangement/chain authoring, validation, and PC/Web playback
-> are moving to the broader [**Ardule**](https://github.com/jeong0449/Ardule)  project and its related tools.
+> are moving to the broader [**Ardule**](https://github.com/jeong0449/Ardule) project and its related tools.
 >
-> In particular, the legacy workflow for generating ADP v2.2 drum pattern files from MIDI files
-> is being superseded by the [**ADP v2.3**](https://github.com/jeong0449/Ardule/tree/main/specs)**-based workflow** developed within the Ardule project.
-> Ardule will serve as the primary platform for future drum pattern format development,
-> conversion, and associated tooling.
-> 
-> During this transition, older utilities, documents, configuration files, and test materials that
-> are no longer actively maintained are being retained under [`unsupported/`](./unsupported/)
-> for historical reference rather than deleted.
+> Development of the next-generation **Nano Ardule Drum Player** firmware is now underway,
+> introducing support for [**ADP v2.3**](https://github.com/jeong0449/Ardule/tree/main/specs)
+> while retaining Standard MIDI File (SMF) playback capabilities.
 >
-> **This README itself is transitional.** Once the repository reorganization and documentation
-> refresh are complete, this version will also be archived under `unsupported/` and replaced by
-> a concise firmware-focused README.
+> The legacy ADP v2.2-based workflow is being superseded by the ADP v2.3-based workflow
+> developed within the Ardule project.
+> Ardule will serve as the primary platform for drum pattern format development,
+> conversion, and associated tooling, while Nano Ardule will focus on embedded playback
+> of MIDI files and drum patterns.
+>
+> During this transition, older utilities, documents, configuration files, and test materials
+> that are no longer actively maintained are being retained under
+> [`unsupported/`](./unsupported/) for historical reference rather than deleted.
+>
+> **This README itself is transitional.** Once the firmware migration, repository
+> reorganization, and documentation refresh are complete, this version will also be
+> archived under `unsupported/` and replaced by a concise firmware-focused README.
 
 **Nano Ardule** is an Arduino Nano-based MIDI and drum playback project focused on small,
 self-contained embedded firmware.
 
 The repository now concentrates on two principal firmware variants:
 
-- **Nano Ardule Drum Pattern Player** — the drum-pattern playback firmware, targeting the
-  **Arduino Nano Every** and using compact ADT/ADP-derived playback data.
+- **Nano Ardule Drum Player** — embedded playback firmware targeting the
+  **Arduino Nano Every**, supporting Standard MIDI File (SMF) playback
+  and compact drum pattern playback using ADP v2.3.
 - **Nano Ardule MIDI Controller** — the MIDI controller/player firmware for the
   **classic Arduino Nano**, providing real-time MIDI control and playback-oriented functions.
 
