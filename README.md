@@ -115,7 +115,7 @@ Core features include:
 
 ---
 
-## 5. ADC Toolchain (adc- prefix) — MIDI → ADT Converters  
+## 5. ADC Toolchain (adc- prefix) — MIDI → ADT Converters  (archived)
 Located in: `tools/`
 
 The ADC Toolchain converts external MIDI drum patterns into **ADT v2.2/v2.2a** format.
