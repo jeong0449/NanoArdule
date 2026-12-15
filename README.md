@@ -29,7 +29,7 @@ self-contained embedded firmware.
 
 The repository now concentrates on two principal firmware variants:
 
-- **Nano Ardule Drum Player** — embedded playback firmware targeting the
+- **Nano Ardule MIDI/Drum Player** — embedded playback firmware targeting the
   **Arduino Nano Every**, supporting Standard MIDI File (SMF) playback
   and compact drum pattern playback using ADP v2.3.
 - **Nano Ardule MIDI Controller** — the MIDI controller/player firmware for the
