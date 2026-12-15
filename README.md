@@ -16,13 +16,9 @@
 > conversion, and associated tooling, while Nano Ardule will focus on embedded playback
 > of MIDI files and drum patterns.
 >
-> During this transition, older utilities, documents, configuration files, and test materials
-> that are no longer actively maintained are being retained under
-> [`unsupported/`](./unsupported/) for historical reference rather than deleted.
+> During this transition, legacy firmware, utilities, documents, configuration files, and test materials associated with ADP v2.2(a) are being moved to [`unsupported/`](./unsupported/) for historical reference rather than deleted. These materials will no longer be actively maintained.
 >
-> **This README itself is transitional.** Once the firmware migration, repository
-> reorganization, and documentation refresh are complete, this version will also be
-> archived under `unsupported/` and replaced by a concise firmware-focused README.
+> **This README itself is transitional.** Once the firmware migration, repository reorganization, and documentation refresh are complete, this version will also be archived under `unsupported/` and replaced by a concise firmware-focused README.
 
 **Nano Ardule** is an Arduino Nano-based MIDI and drum playback project focused on small,
 self-contained embedded firmware.
