@@ -1,4 +1,6 @@
 // Ardule Storage / Filesystem module - auto-split from main sketch
+// Legacy filename date: 2025-11-19
+// Filename normalized: 2026-12-17
 //
 // Responsibilities:
 //  - INDEX.TXT parsing and pattern/genre table loading
@@ -17,7 +19,7 @@
 //
 
 void rebuildGenreOrder();
-// --- UI hook for SD-busy indication (implemented in ArduleUI_113025_v2_5.ino) ---
+// --- UI hook for SD-busy indication (implemented in ArduleUI.ino) ---
 extern void uiSdBusyBegin();
 extern void uiSdBusyEnd();
 

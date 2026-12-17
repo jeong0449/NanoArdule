@@ -1,4 +1,6 @@
 // Ardule Playback Engine module - auto-split from main sketch
+// Legacy filename date: 2025-11-30
+// Filename normalized: 2026-12-17
 //
 // Contains:
 //  - Beat/BPM timing & beat LED control

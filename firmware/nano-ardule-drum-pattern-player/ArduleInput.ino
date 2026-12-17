@@ -1,4 +1,6 @@
 // Ardule Input handling module - auto-split from main sketch
+// Legacy filename date: 2025-11-19
+// Filename normalized: 2026-12-17
 //
 // Contains:
 //  - Button click debounce helper

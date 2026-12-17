@@ -1,13 +1,17 @@
 /*
-  111925_NanoEvery_ArdulePlayer_v2.5_modernNames.ino
+  nano-ardule-drum-pattern-player.ino
+  Legacy sketch filename date: 2025-11-19
+  Module filenames normalized: 2026-12-17
   Board : Arduino Nano Every (ATmega4809)
 
-  Ardule Drum Pattern Player v2.5
+  Ardule Drum Pattern Player
   - 2-bar absolute-time loop engine (SSE v2.x core)
   - ADP v2.2 (binary) 2-bar drum patterns from SD
   - SONG play mode (Type 0 MIDI)
   - Preview All (no preload, single pattern buffer)
 */
+
+#define FIRMWARE_VERSION "2.5a"
 
 #include <string.h>
 #include "ArduleCompact.h"
@@ -573,7 +577,7 @@ void setup() {
   lcd.createChar(CHAR_UP, charUp);
   lcd.createChar(CHAR_DOWN, charDown);
 
-  lcdPrintLines(F("Nano Ardule v2.5"), F(" Ready to Play! "));
+  lcdPrintLines(F("NanoArdule v" FIRMWARE_VERSION), F(" Ready to Play! "));
   delay(1000);
 
   if (initSDWithRetry()) loadPatternIndexFile();

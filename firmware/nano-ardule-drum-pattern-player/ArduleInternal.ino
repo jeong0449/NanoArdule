@@ -1,4 +1,6 @@
 // Built-in (Emergency) Pattern support
+// Legacy filename date: 2026-01-15
+// Filename normalized: 2026-12-17
 //
 // Purpose:
 //  - Keep a small, always-available set of patterns in flash (PROGMEM)
