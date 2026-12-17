@@ -11,7 +11,7 @@
 //  - sdOK, patterns[], patternCount, genres[], genreCount, patListCursor, currentGenreIndex
 //  - songList[], songCount, songsRootCursor, songsFileCursor
 //  - ADPHeader, patEvents[], patEventCount, patEventIndex, patLoopLenTicks, patLoaded
-//  - midiPPQ, previewBpm, currentFilePath, playFile, playFileOpen, runningStatus, usPerQuarter, usPerTick
+//  - songPPQ, patternBpm, songBpm, currentFilePath, playFile, playFileOpen, runningStatus, usPerQuarter, usPerTick
 //  - lcdPrintLines(), sendMidiMessage2/3(), sendMidiPanic(), etc.
 //  - SD, File (from <SD.h>)
 //
@@ -394,15 +394,74 @@ int readFileByte(File &f) {
 }
 
 
-uint32_t readVariableLength(File &f) {
-  uint32_t value = 0;
-  while (true) {
-    int c = readFileByte(f);
-    if (c < 0) return value;
-    value = (value << 7) | (c & 0x7F);
-    if ((c & 0x80) == 0) break;
+// Track-bounded reads: distinguish malformed/truncated data from valid zero.
+static int readMidiTrackByte(File &f, uint32_t &remaining) {
+  if (!remaining) return -1;
+  int b = readFileByte(f);
+  if (b >= 0) --remaining;
+  return b;
+}
+
+bool readMidiDelta(File &f, uint32_t &remaining, uint32_t &value) {
+  value = 0;
+  for (uint8_t i = 0; i < 4; ++i) {
+    int b = readMidiTrackByte(f, remaining);
+    if (b < 0) return false;
+    value = (value << 7) | (b & 0x7F);
+    if (!(b & 0x80)) return true;
   }
-  return value;
+  return false; // SMF VLQ is at most four bytes.
+}
+
+bool readMidiEvent(File &f, uint32_t &remaining, uint8_t &running,
+                   MidiSongEvent &ev) {
+  int b = readMidiTrackByte(f, remaining);
+  if (b < 0) return false;
+  ev.d1 = ev.d2 = 0;
+  ev.tempo = 0;
+
+  if (b & 0x80) {
+    ev.status = (uint8_t)b;
+    if (b >= 0xF0) {
+      running = 0;
+      uint32_t len;
+      if (b == 0xFF) {
+        int type = readMidiTrackByte(f, remaining);
+        if (type < 0) return false;
+        ev.d1 = (uint8_t)type;
+      } else if (b != 0xF0 && b != 0xF7) {
+        return false;
+      }
+      if (!readMidiDelta(f, remaining, len) || len > remaining) return false;
+      if (b == 0xFF && ev.d1 == 0x2F) return len == 0;
+      if (b == 0xFF && ev.d1 == 0x51) {
+        if (len != 3) return false;
+        for (uint8_t i = 0; i < 3; ++i) {
+          int v = readMidiTrackByte(f, remaining);
+          if (v < 0) return false;
+          ev.tempo = (ev.tempo << 8) | (uint8_t)v;
+        }
+        return ev.tempo != 0;
+      }
+      if (len && !f.seek(f.position() + len)) return false;
+      remaining -= len;
+      return true;
+    }
+    running = ev.status;
+    b = readMidiTrackByte(f, remaining);
+  } else {
+    ev.status = running;
+  }
+
+  if (ev.status < 0x80 || ev.status >= 0xF0 || b < 0 || b >= 0x80) return false;
+  ev.d1 = (uint8_t)b;
+  uint8_t type = ev.status & 0xF0;
+  if (type != 0xC0 && type != 0xD0) {
+    b = readMidiTrackByte(f, remaining);
+    if (b < 0 || b >= 0x80) return false;
+    ev.d2 = (uint8_t)b;
+  }
+  return true;
 }
 // ---- MIDI/ADS tempo sniff helpers (for SONG UI preview) ----
 static bool sniffAdsBpm(File &f, uint16_t &bpmOut) {
@@ -439,10 +498,15 @@ static __attribute__((noinline)) bool readMidiHeader(File &f, uint16_t &format,
   format = ((uint16_t)h[4] << 8) | h[5];
   ntrks = ((uint16_t)h[6] << 8) | h[7];
   div = ((uint16_t)h[8] << 8) | h[9];
-  for (uint32_t k = 6; k < len; ++k) {
-    if (readFileByte(f) < 0) return false;
-  }
-  return true;
+  uint32_t extra = len - 6;
+  if (f.position() > f.size() || extra > f.size() - f.position()) return false;
+  return !extra || f.seek(f.position() + extra);
+}
+
+// The player streams one track only; never silently play part of a Type 1 file.
+static bool supportedMidiHeader(uint16_t format, uint16_t ntrks, uint16_t div) {
+  songMidiUnsupported = (format != 0);
+  return !songMidiUnsupported && ntrks == 1 && div != 0 && !(div & 0x8000);
 }
 
 static __attribute__((noinline)) bool readMidiTrackHeader(File &f, uint32_t &len) {
@@ -450,37 +514,29 @@ static __attribute__((noinline)) bool readMidiTrackHeader(File &f, uint32_t &len
   if (!readChunkTag(f, "MTrk") || f.read(h, sizeof(h)) != sizeof(h)) return false;
   len = ((uint32_t)h[0] << 24) | ((uint32_t)h[1] << 16) |
         ((uint32_t)h[2] << 8) | h[3];
-  return true;
+  return len > 0 && f.position() <= f.size() && len <= f.size() - f.position();
 }
 
 static bool sniffMidBpm(File &f, uint16_t &bpmOut) {
-  // Minimal tempo sniff: find first FF 51 03 tt tt tt within track data.
+  // Parse events, not raw byte signatures (which may occur inside meta/SysEx).
   uint16_t format, ntrks, div;
-  if (!readMidiHeader(f, format, ntrks, div)) return false;
-  for (uint16_t t = 0; t < ntrks; t++) {
-    uint32_t tlen;
-    if (!readMidiTrackHeader(f, tlen)) return false;
-    uint32_t remain = tlen;
-
-    uint8_t w0 = 0, w1 = 0, w2 = 0;
-    while (remain > 0) {
-      int c = readFileByte(f);
-      if (c < 0) return false;
-      remain--;
-
-      w0 = w1; w1 = w2; w2 = (uint8_t)c;
-
-      if (w0 == 0xFF && w1 == 0x51 && w2 == 0x03) {
-        if (remain < 3) return false;
-        int a = readFileByte(f), b = readFileByte(f), d = readFileByte(f);
-        if (a < 0 || b < 0 || d < 0) return false;
-        remain -= 3;
-        uint32_t usPerQuarter = ((uint32_t)a << 16) | ((uint32_t)b << 8) | (uint32_t)d;
-        if (usPerQuarter == 0) return false;
-        uint32_t bpm = (60000000UL + usPerQuarter/2) / usPerQuarter;
-        bpmOut = (uint16_t)bpm;
-        return true;
-      }
+  if (!readMidiHeader(f, format, ntrks, div) ||
+      !supportedMidiHeader(format, ntrks, div)) return false;
+  uint32_t remaining;
+  if (!readMidiTrackHeader(f, remaining)) return false;
+  uint8_t running = 0;
+  MidiSongEvent ev;
+  uint32_t delta;
+  while (readMidiDelta(f, remaining, delta) &&
+         readMidiEvent(f, remaining, running, ev)) {
+    if (ev.tempo) {
+      uint32_t bpm = (60000000UL + ev.tempo / 2) / ev.tempo;
+      bpmOut = (uint16_t)(bpm > 300 ? 300 : bpm);
+      return true;
+    }
+    if (ev.status == 0xFF && ev.d1 == 0x2F) {
+      bpmOut = 120; // SMF default tempo if no Set Tempo event exists.
+      return true;
     }
   }
   return false;
@@ -561,7 +617,7 @@ bool loadCurrentPatternIntoMemory() {
   uint8_t lengthSteps = hdr.length;
   uint8_t slotsUsed   = hdr.slots;
 
-  uint32_t twoBarTicks = (uint32_t)midiPPQ * 4UL * 2UL;
+  uint32_t twoBarTicks = (uint32_t)PATTERN_PPQ * 4UL * 2UL;
   if (twoBarTicks > 65535UL) twoBarTicks = 65535UL;
   uint32_t stepTicks = twoBarTicks / (uint32_t)lengthSteps;
   if (stepTicks == 0) stepTicks = 1;
@@ -609,9 +665,9 @@ bool loadCurrentPatternIntoMemory() {
     return false;
   }
 
-  usPerQuarter = 60000000UL / (uint32_t)previewBpm;
+  usPerQuarter = 60000000UL / (uint32_t)patternBpm;
   if (usPerQuarter == 0) usPerQuarter = 1;
-  usPerTick    = usPerQuarter / (uint32_t)midiPPQ;
+  usPerTick    = usPerQuarter / (uint32_t)PATTERN_PPQ;
   if (usPerTick == 0) usPerTick = 1;
 
 //  patLoopStartUs = micros();
@@ -637,27 +693,22 @@ bool openCurrentMidiSongFile() {
     return false;
   }
 
-  if (format > 1 || ntrks == 0) {
+  if (!supportedMidiHeader(format, ntrks, div)) {
     playFile.close();
     return false;
   }
-
-  if (div == 0 || (div & 0x8000)) {
-    playFile.close();
-    return false;
-  }
-  midiPPQ = div;
-
   uint32_t trackLen;
   if (!readMidiTrackHeader(playFile, trackLen)) {
     playFile.close();
     return false;
   }
 
+  songPPQ = div;
+  midiTrackRemaining = trackLen;
   songNativeQuarterUs = 500000UL; // SMF default before tempo events
-  usPerQuarter = scaleBpm32(songNativeQuarterUs, songReferenceBpm, (uint16_t)previewBpm);
+  usPerQuarter = scaleBpm32(songNativeQuarterUs, songReferenceBpm, (uint16_t)songBpm);
   if (usPerQuarter == 0) usPerQuarter = 1;
-  usPerTick = usPerQuarter / (uint32_t)midiPPQ;
+  usPerTick = usPerQuarter / (uint32_t)songPPQ;
   if (usPerTick == 0) usPerTick = 1;
 
   uint32_t nowUs = micros();

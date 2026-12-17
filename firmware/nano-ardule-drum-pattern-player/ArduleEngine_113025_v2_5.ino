@@ -6,15 +6,15 @@
 //  - SONG (Type 0 MIDI) streaming playback from SD
 //
 // Relies on global state & helpers declared in the main sketch:
-//  - previewBpm, playSource, playState, beatIntervalMs, beatIndex, beatLedPin, beatLedOffAtMs,
-//    nextBeatMs, usPerQuarter, usPerTick, midiPPQ, patLoaded, patLoopLenTicks, patLoopStartUs,
+//  - patternBpm, songBpm, playSource, playState, beatIntervalMs, beatIndex, beatLedPin, beatLedOffAtMs,
+//    nextBeatMs, usPerQuarter, usPerTick, songPPQ, patLoaded, patLoopLenTicks, patLoopStartUs,
 //    patEventIndex, patEventCount, patEvents[], previewAllMode, previewLoopCount,
 //    playFile, playFileOpen, nextEventUs, haveNextEvent, endOfTrack, runningStatus, etc.
 //  - enums/consts: PLAY_SRC_PATTERN, PLAY_SRC_SONG, PLAY_SRC_NONE,
 //                  PLAYSTATE_PLAYING, PLAYSTATE_IDLE, PLAYSTATE_PAUSED,
 //                  BEATS_PER_BAR, TOTAL_BEATS
 //  - helpers: sendMidiMessage2/3, sendMidiPanic, buildCurrentPatternFilePath, buildCurrentSongFilePath,
-//             loadCurrentPatternIntoMemory, openCurrentMidiSongFile, readVariableLength, readFileByte,
+//             loadCurrentPatternIntoMemory, openCurrentMidiSongFile, readMidiDelta, readFileByte,
 //             stopBeatEngine(), startBeatEngine(), handleEndOfTrackEvent(), advanceAutoPatternPreview(),
 //             updateBeatTimingFromBpm(), showPatternPlayScreen(), showPatternListScreen()
 //  - hardware: LED_A0, LED_A1, LED_A2
@@ -73,16 +73,16 @@ void beginLoadedPatternPlayback() {
 //////////////////// Beat / BPM ////////////////////
 
 void updateBeatTimingFromBpm() {
-  if(previewBpm < 20) previewBpm = 20;
+  if (playSource != PLAY_SRC_SONG && patternBpm < 20) patternBpm = 20;
 
   if (playSource == PLAY_SRC_PATTERN) {
-    // 패턴 프리뷰/싱글 재생: previewBpm 기준
-    beatIntervalMs = (uint32_t)(60000UL / (uint32_t)previewBpm);
+    // 패턴 프리뷰/싱글 재생: patternBpm 기준
+    beatIntervalMs = (uint32_t)(60000UL / (uint32_t)patternBpm);
     if (beatIntervalMs == 0) beatIntervalMs = 1;
 
-    usPerQuarter = 60000000UL / (uint32_t)previewBpm;
+    usPerQuarter = 60000000UL / (uint32_t)patternBpm;
     if (usPerQuarter == 0) usPerQuarter = 1;
-    usPerTick = usPerQuarter / (uint32_t)midiPPQ;
+    usPerTick = usPerQuarter / (uint32_t)PATTERN_PPQ;
     if (usPerTick == 0) usPerTick = 1;
   } else if (playSource == PLAY_SRC_SONG) {
     // SONG 모드는 MIDI 파일의 템포(usPerQuarter)에 맞추어 LED만 맞춤
@@ -90,7 +90,7 @@ void updateBeatTimingFromBpm() {
     if (beatIntervalMs == 0) beatIntervalMs = 1;
   } else {
     // 기타 경우 (혹시 대비)
-    beatIntervalMs = (uint32_t)(60000UL / (uint32_t)previewBpm);
+    beatIntervalMs = (uint32_t)(60000UL / (uint32_t)patternBpm);
     if (beatIntervalMs == 0) beatIntervalMs = 1;
   }
 }
@@ -386,10 +386,10 @@ bool openCurrentAdsSongFile() {
   if (adsBpm < 20) adsBpm = 20;
   if (adsPpq < 24) adsPpq = 24;
 
-  midiPPQ      = adsPpq;
-  usPerQuarter = 60000000UL / (uint32_t)previewBpm;
+  songPPQ      = adsPpq;
+  usPerQuarter = 60000000UL / (uint32_t)songBpm;
   if (usPerQuarter == 0) usPerQuarter = 1;
-  usPerTick    = usPerQuarter / (uint32_t)midiPPQ;
+  usPerTick    = usPerQuarter / (uint32_t)songPPQ;
   if (usPerTick == 0) usPerTick = 1;
 
   // Keep the user-selected BPM.
@@ -403,23 +403,26 @@ bool openCurrentAdsSongFile() {
 
   if (!readNextAdsEvent()) {
     endOfTrack = true;
+    playFile.close();
+    playFileOpen = false;
+    return false;
   }
   return true;
 }
 
 // Change only the remaining wait; do not restart the song or re-read SD.
 void changeSongBpm(int8_t delta) {
-  if (previewBpm <= 0) return;
-  int16_t oldBpm = previewBpm;
+  if (songBpm <= 0) return;
+  int16_t oldBpm = songBpm;
   int16_t newBpm = constrain(oldBpm + delta, 20, 300);
   if (newBpm == oldBpm) return;
-  previewBpm = newBpm;
+  songBpm = newBpm;
   if (playSource != PLAY_SRC_SONG || !playFileOpen) return;
   uint32_t now = (playState == PLAYSTATE_PAUSED) ? songPauseStartUs : micros();
   uint32_t oldTick = usPerTick;
   usPerQuarter = currentSongIsADS ? 60000000UL / (uint16_t)newBpm :
     scaleBpm32(songNativeQuarterUs, songReferenceBpm, (uint16_t)newBpm);
-  usPerTick = usPerQuarter / (uint32_t)midiPPQ;
+  usPerTick = usPerQuarter / (uint32_t)songPPQ;
   if (!usPerTick) usPerTick = 1;
   int32_t remaining = (int32_t)(nextEventUs - now);
   if ((currentSongIsADS ? adsHaveNext : haveNextEvent) && remaining > 0 && oldTick) {
@@ -513,7 +516,7 @@ void advanceAutoPatternPreview() {
 }
 
 void startSongPlayback() {
-  if (!sdOK || previewBpm < 20 || previewBpm > 300) return;
+  if (!sdOK || songBpm < 20 || songBpm > 300) return;
   if (!buildCurrentSongFilePath(currentFilePath, sizeof(currentFilePath))) return;
   if (currentSongIsADS) {
     if (!openCurrentAdsSongFile()) return;
@@ -562,8 +565,14 @@ void handleEndOfTrackEvent() {
     // 패턴 루프는 별도로 관리하므로 여기서는 아무것도 안 함
     return;
   } else {
-    // SONG 재생 끝
+    // SONG 재생 끝: close file, silence MIDI, and restore the idle display.
+    endOfTrack = true;
+    haveNextEvent = false;
+    adsHaveNext = false;
+    runningStatus = 0;
+    midiTrackRemaining = 0;
     stopAllPlaybackAndReset(true);
+    if (uiMode == UIMODE_SONG_PLAY) showSongPlayScreen();
   }
 }
 
@@ -621,10 +630,6 @@ void servicePatternPlayback() {
   }
 }
 
-static __attribute__((noinline)) void skipSongBytes(uint32_t len) {
-  for (uint32_t i = 0; i < len; i++) readFileByte(playFile);
-}
-
 void serviceSongPlayback() {
   if (currentSongIsADS) { serviceAdsPlayback(); return; }
   if (playState != PLAYSTATE_PLAYING) return;
@@ -642,7 +647,7 @@ void serviceSongPlayback() {
     if (elapsed < 450000UL) { // first 300ms only
       if (nowUs > (nextEventUs + 50000UL)) { // backlog > 50ms
         nextEventUs = nowUs;
-        haveNextEvent = false;
+        // Keep haveNextEvent: if a delta was consumed, the event is still pending.
       }
     } else {
       multiSongBurstGuard = false;
@@ -650,94 +655,37 @@ void serviceSongPlayback() {
   }
 
   if (!haveNextEvent) {
-    uint32_t deltaTicks = readVariableLength(playFile);
-    uint32_t deltaUs    = deltaTicks * usPerTick;
+    uint32_t deltaTicks;
+    if (!readMidiDelta(playFile, midiTrackRemaining, deltaTicks)) {
+      handleEndOfTrackEvent();
+      return;
+    }
+    uint32_t deltaUs = deltaTicks * usPerTick;
     nextEventUs += deltaUs;
     haveNextEvent = true;
   }
 
   if (nowUs < nextEventUs) return;
 
-  int c = readFileByte(playFile);
-  if (c < 0) {
-    endOfTrack = true;
+  MidiSongEvent ev;
+  if (!readMidiEvent(playFile, midiTrackRemaining, runningStatus, ev)) {
     handleEndOfTrackEvent();
     return;
   }
 
-  uint8_t status;
-  int     d1 = -1, d2 = -1;
-
-  if (c & 0x80) {
-    status = (uint8_t)c;
-    if (status == 0xFF) {
-      int type = readFileByte(playFile);
-      if (type < 0) { endOfTrack = true; handleEndOfTrackEvent(); return; }
-      uint32_t len = readVariableLength(playFile);
-
-      if (type == 0x2F) {
-        // End of Track
-        skipSongBytes(len);
-        haveNextEvent = false;
-        return;
-      } else if (type == 0x51 && len == 3 && playSource == PLAY_SRC_SONG) {
-        // Set Tempo
-        uint32_t t = 0;
-        for (int i=0;i<3;i++) {
-          int b = readFileByte(playFile);
-          if (b < 0) break;
-          t = (t << 8) | (uint8_t)b;
-        }
-
-        if (t > 0) {
-          songNativeQuarterUs = t;
-          usPerQuarter = scaleBpm32(t, songReferenceBpm, (uint16_t)previewBpm);
-          usPerTick    = usPerQuarter / (uint32_t)midiPPQ;
-          if (usPerTick == 0) usPerTick = 1;
-          updateBeatTimingFromBpm();
-        }
-      } else {
-        // 기타 Meta 이벤트
-        skipSongBytes(len);
-      }
-
-      haveNextEvent = false;
-      return;
-    }
-    else if (status == 0xF0 || status == 0xF7) {
-      // SysEx 이벤트 건너뛰기
-      uint32_t len = readVariableLength(playFile);
-      skipSongBytes(len);
-      haveNextEvent = false;
-      return;
-    } else {
-      runningStatus = status;
-    }
-  } else {
-    status = runningStatus;
-    d1     = c;
-  }
-
-  if (status < 0x80) {
-    haveNextEvent = false;
+  haveNextEvent = false;
+  if (ev.status == 0xFF && ev.d1 == 0x2F) {
+    handleEndOfTrackEvent();
     return;
   }
 
-  uint8_t type = status & 0xF0;
-
-  bool need2 = true;
-  if (type == 0xC0 || type == 0xD0) need2 = false;
-
-  if (d1 < 0) {
-    d1 = readFileByte(playFile);
-    if (d1 < 0) { endOfTrack = true; handleEndOfTrackEvent(); return; }
+  if (ev.tempo) {
+    songNativeQuarterUs = ev.tempo;
+    usPerQuarter = scaleBpm32(ev.tempo, songReferenceBpm, (uint16_t)songBpm);
+    usPerTick = usPerQuarter / (uint32_t)songPPQ;
+    if (usPerTick == 0) usPerTick = 1;
+    updateBeatTimingFromBpm();
+  } else {
+    emitChannelMessage(ev.status, ev.d1, ev.d2);
   }
-  if (need2) {
-    d2 = readFileByte(playFile);
-    if (d2 < 0) { endOfTrack = true; handleEndOfTrackEvent(); return; }
-  }
-
-  emitChannelMessage(status, (uint8_t)d1, (uint8_t)d2);
-
-  haveNextEvent = false;
 }

@@ -168,7 +168,17 @@ bool playFileOpen = false;
 File playFile;
 
 // MIDI 타이밍
-uint16_t midiPPQ        = 480;
+const uint16_t PATTERN_PPQ = 480;  // Fixed engine grid for ADP and INTERNAL.
+uint16_t songPPQ        = 480;    // MIDI/ADS file division, SONG only.
+uint32_t midiTrackRemaining = 0;
+bool songMidiUnsupported = false;
+
+struct MidiSongEvent {
+  uint8_t status, d1, d2;
+  uint32_t tempo;
+};
+bool readMidiDelta(File &f, uint32_t &remaining, uint32_t &value);
+bool readMidiEvent(File &f, uint32_t &remaining, uint8_t &running, MidiSongEvent &event);
 uint32_t usPerQuarter   = 500000;   // 120 BPM
 uint32_t usPerTick      = 1041;
 uint32_t nextEventUs    = 0;
@@ -442,10 +452,14 @@ int16_t songsFileCursor = 0;
 uint16_t songReferenceBpm = 120;
 uint32_t songNativeQuarterUs = 500000;
 void changeSongBpm(int8_t delta);
-int16_t previewBpm = 120;// Update previewBpm from the currently selected SONG file (.MID tempo meta or .ADS header BPM).
+// PATTERNS and INTERNAL share their last user-selected practice tempo.
+int16_t patternBpm = 120;
+// SONGS use a separate tempo initialized when a MIDI/ADS file is selected.
+int16_t songBpm = 120;
 void updateSongPreviewBpm() {
   // Clear previous value to avoid showing stale BPM when file open/sniff fails.
-  previewBpm = 0;
+  songBpm = 0;
+  songMidiUnsupported = false;
   songReferenceBpm = 120;
 
   char path[64];
@@ -461,7 +475,7 @@ void updateSongPreviewBpm() {
   if (readSongBpmFromPath(path, arr[songsFileCursor].isAds, bpm)) {
     if (bpm < 20) bpm = 20;
     if (bpm > 300) bpm = 300;
-    previewBpm = (int16_t)bpm;
+    songBpm = (int16_t)bpm;
     songReferenceBpm = bpm;
   }
 }
@@ -565,7 +579,7 @@ void setup() {
   if (initSDWithRetry()) loadPatternIndexFile();
   attachInterrupt(digitalPinToInterrupt(ENC_A_PIN), handleEncoderAInterrupt, CHANGE);
   mainCursor = 0;
-  previewBpm = 120;
+  patternBpm = 120;
   if (!sdOK) {
     uiMode = UIMODE_SD_RETRY;
     lcdPrintLines(F("SD INIT FAIL"), F("ENC:Retry STOP"));
@@ -1023,17 +1037,17 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       // --- 인코더: 항상 BPM 조절 ---
       if (delta != 0) {
         int16_t step = (delta > 0 ? 1 : -1);
-        int16_t oldBpm = previewBpm;
-        previewBpm += step;
-        if (previewBpm < 20)  previewBpm = 20;
-        if (previewBpm > 300) previewBpm = 300;
-        if (previewAllMode && playState == PLAYSTATE_PAUSED && previewBpm != oldBpm) {
+        int16_t oldBpm = patternBpm;
+        patternBpm += step;
+        if (patternBpm < 20)  patternBpm = 20;
+        if (patternBpm > 300) patternBpm = 300;
+        if (previewAllMode && playState == PLAYSTATE_PAUSED && patternBpm != oldBpm) {
           // Keep the frozen musical position when changing tempo.
           patLoopStartUs = songPauseStartUs - scaleBpm32(
-              songPauseStartUs - patLoopStartUs, oldBpm, previewBpm);
+              songPauseStartUs - patLoopStartUs, oldBpm, patternBpm);
           int32_t remaining = (int32_t)(nextBeatMs - patternPauseStartMs);
           nextBeatMs = patternPauseStartMs + (remaining > 0 ?
-              scaleBpm32((uint32_t)remaining, oldBpm, previewBpm) : 0);
+              scaleBpm32((uint32_t)remaining, oldBpm, patternBpm) : 0);
         }
         updateBeatTimingFromBpm();
         showPatternPlayScreen();

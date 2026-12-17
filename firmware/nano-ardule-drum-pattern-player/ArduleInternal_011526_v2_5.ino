@@ -12,8 +12,8 @@
 #include "emergency_payload.h"
 
 // Externs provided by the main sketch
-extern uint16_t midiPPQ;
-extern int16_t previewBpm;
+// PATTERN_PPQ is defined in the main sketch.
+extern int16_t patternBpm;
 extern uint32_t usPerQuarter;
 extern uint32_t usPerTick;
 
@@ -52,7 +52,7 @@ bool loadInternalPatternIntoMemory(uint8_t pid) {
   // Map steps to ticks within a single 4/4 bar, exactly like SD-based ADP.
   // (The previous implementation incorrectly spread 1-bar grids across 2 bars,
   // which made INTERNAL playback feel slow and desynced LEDs at the start.)
-  uint32_t barTicks = (uint32_t)midiPPQ * 4UL; // 1 bar (4 quarter notes)
+  uint32_t barTicks = (uint32_t)PATTERN_PPQ * 4UL; // 1 bar (4 quarter notes)
   if (barTicks > 65535UL) barTicks = 65535UL;
   uint32_t stepTicks = barTicks / (uint32_t)stepsInBar;
   if (stepTicks == 0) stepTicks = 1;
@@ -90,9 +90,9 @@ bool loadInternalPatternIntoMemory(uint8_t pid) {
   }
 
   // BPM timing for pattern preview
-  usPerQuarter = 60000000UL / (uint32_t)previewBpm;
+  usPerQuarter = 60000000UL / (uint32_t)patternBpm;
   if (usPerQuarter == 0) usPerQuarter = 1;
-  usPerTick    = usPerQuarter / (uint32_t)midiPPQ;
+  usPerTick    = usPerQuarter / (uint32_t)PATTERN_PPQ;
   if (usPerTick == 0) usPerTick = 1;
 
   patLoaded = true;

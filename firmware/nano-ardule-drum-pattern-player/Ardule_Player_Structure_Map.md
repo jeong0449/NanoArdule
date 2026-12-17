@@ -114,7 +114,8 @@ The sketch defines an `ADPHeader` struct with fields such as:
 ### 3.5 Song playback timing state
 
 Globals include:
-- `midiPPQ` (default 480)
+- `PATTERN_PPQ` (fixed 480 for ADP and INTERNAL); `songPPQ` (file-specific MIDI/ADS division)
+- `patternBpm` (shared user tempo for PATTERNS/INTERNAL, initially 120); `songBpm` (independent tempo reset from the selected MIDI/ADS file)
 - `usPerQuarter`, `usPerTick`
 - `nextEventUs`, `haveNextEvent`, `endOfTrack`, `runningStatus`
 - `File playFile`, `playFileOpen`, `currentFilePath[32]`
@@ -175,7 +176,7 @@ Globals include:
 - Reads and parses SD-card files:
   - Pattern index (`PATTERNS/INDEX.TXT`) into `PatternInfo[]`
   - ADP binary into the in-memory `PatternEvent[]` buffer
-  - Type 0 MIDI file open/read helpers for SONG mode
+  - Type 0 single-track MIDI file open/read helpers for SONG mode; reject Type 1/2
   - ADS v0.1 open/read helpers for SONG mode (.ADS alongside .MID)
 
 **Notable functions (names as found)**
@@ -183,7 +184,7 @@ Globals include:
 - Index and lists: `loadPatternIndex()`, plus helpers for browsing
 - ADP parsing: functions include reading header/payload and producing events (e.g., `loadCurrentPatternIntoMemory()`)
 - Song files: `openCurrentMidiSongFile()`, `openCurrentAdsSongFile()`
-- SONG UI preview: BPM sniff helpers for .MID/.ADS (`readSongBpmFromPath()`)
+- SONG UI preview: BPM sniff helpers for .MID/.ADS (`readSongBpmFromPath()`); shared bounded MIDI event parser (`readMidiDelta()`, `readMidiEvent()`) for preview and playback
 
 **Important design point**
 - The firmware uses a **single active pattern buffer** (“Preview All (no preload, single pattern buffer)” per header comment).
