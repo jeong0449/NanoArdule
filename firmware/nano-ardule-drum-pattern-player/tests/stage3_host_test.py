@@ -2,8 +2,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 d=Path(__file__).resolve().parents[1]
-s=(d/'ArduleStorage_111925_v2_5.ino').read_text()
-e=(d/'ArduleEngine_113025_v2_5.ino').read_text()
+s=(d/'ArduleStorage.ino').read_text()
+e=(d/'ArduleEngine.ino').read_text()
 # Extract directly from modified sources, including actual parser and scheduler.
 storage=s[s.index('int readFileByte(File &f) {'):s.index('bool readAdpHeaderAndPayload(')]
 m=(d/'nano-ardule-drum-pattern-player.ino').read_text()

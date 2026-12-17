@@ -1,6 +1,8 @@
 # Nano Ardule Drum Pattern Player (Firmware) — Structure Map
 
-**Last updated:** 2026-01-16
+**Last updated:** 2026-12-17
+
+**Firmware version:** v2.5a (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
 
 >
 > Target board (per sketch header): **Arduino Nano Every (ATmega4809)**.  
@@ -12,12 +14,13 @@
 
 ```text
 nano-ardule-drum-pattern-player/
-├─ nano-ardule-drum-pattern-player.ino        # sketch entry: globals, setup(), loop(), state enums
-├─ ArduleEngine_113025_v2_5.ino               # timing + playback engines (pattern + song) + MIDI send
-├─ ArduleStorage_111925_v2_5.ino              # SD I/O: index load, ADP parse->event buffer, song file open
-├─ ArduleUI_113025_v2_5.ino                   # LCD UI screens + settings/params rendering
-├─ ArduleInput_111925_v2_5.ino                # buttons/encoder input handling
-└─ GMDrumNames.h                              # GM drum note -> 8-char name lookup
+├─ nano-ardule-drum-pattern-player.ino       # sketch entry: globals, setup(), loop(), state enums
+├─ ArduleEngine.ino                          # timing + playback engines (pattern + song) + MIDI send
+├─ ArduleStorage.ino                         # SD I/O: index load, ADP parse->event buffer, song file open
+├─ ArduleUI.ino                              # LCD UI screens + settings/params rendering
+├─ ArduleInput.ino                           # buttons/encoder input handling
+├─ ArduleInternal.ino                        # built-in/emergency pattern loader
+└─ GMDrumNames.h                             # GM drum note -> 8-char name lookup
 ```
 
 ---
@@ -147,7 +150,7 @@ Globals include:
 
 ---
 
-## 4.2 `ArduleEngine_113025_v2_5.ino` (Timing + Playback + MIDI Out)
+## 4.2 `ArduleEngine.ino` (Timing + Playback + MIDI Out)
 
 **Role**
 - Beat engine (LED timing), metronome logic, MIDI send helpers.
@@ -170,7 +173,7 @@ Globals include:
 
 ---
 
-## 4.3 `ArduleStorage_111925_v2_5.ino` (SD Card I/O + Parsing)
+## 4.3 `ArduleStorage.ino` (SD Card I/O + Parsing)
 
 **Role**
 - Reads and parses SD-card files:
@@ -192,7 +195,7 @@ Globals include:
 
 ---
 
-## 4.4 `ArduleUI_113025_v2_5.ino` (LCD UI)
+## 4.4 `ArduleUI.ino` (LCD UI)
 
 **Role**
 - All HD44780 LCD rendering and screen switching.
@@ -208,7 +211,7 @@ Globals include:
 
 ---
 
-## 4.5 `ArduleInput_111925_v2_5.ino` (Buttons / Encoder)
+## 4.5 `ArduleInput.ino` (Buttons / Encoder)
 
 **Role**
 - Reads buttons (click/long-press) and encoder movement.
@@ -250,9 +253,10 @@ If the ADS time model differs from the current fixed `2-bar / 8-beat` assumption
 ## 6. Quick “Where is what?” Index
 
 - **Main state enums & global structs**: `nano-ardule-drum-pattern-player.ino`
-- **Pattern event buffer + tick scheduler**: `ArduleEngine_113025_v2_5.ino`
-- **ADP decode / INDEX.TXT parsing / SD access**: `ArduleStorage_111925_v2_5.ino`
-- **UI screens and menu logic**: `ArduleUI_113025_v2_5.ino`
-- **Buttons/encoder**: `ArduleInput_111925_v2_5.ino`
+- **Pattern event buffer + tick scheduler**: `ArduleEngine.ino`
+- **ADP decode / INDEX.TXT parsing / SD access**: `ArduleStorage.ino`
+- **UI screens and menu logic**: `ArduleUI.ino`
+- **Buttons/encoder**: `ArduleInput.ino`
+- **Built-in pattern loading**: `ArduleInternal.ino`
 - **Drum names**: `GMDrumNames.h`
 
