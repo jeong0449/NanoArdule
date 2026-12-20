@@ -2,7 +2,7 @@
 
 **Last updated:** 2026-12-20
 
-**Firmware version:** v2.5c (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
+**Firmware version:** v2.5e (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
 
 >
 > Target board (per sketch header): **Arduino Nano Every (ATmega4809)**.  
@@ -22,7 +22,7 @@ nano-ardule-drum-pattern-player/
 ├─ ArduleInternal.ino                        # built-in/emergency pattern loader
 ├─ GMDrumNames.h                             # GM drum note -> 8-char name lookup
 ├─ ArduleCompact.h                           # bounded formatting and timing arithmetic
-└─ tests/                                    # stage3_host_test.py, stage4_host_test.py
+└─ tests/                                    # stage3_host_test.py, stage4_host_test.py, stage5_host_test.py, eot_host_test.py
 ```
 
 ---
@@ -39,6 +39,7 @@ nano-ardule-drum-pattern-player/
 - **Two playback engines**
   - **Pattern engine**: absolute-time (tick-based) loop with a single active pattern buffer.
   - **Song engine**: reads Type 0 MIDI events from a file and schedules them using `usPerTick`.
+  - **MIDI EOT compatibility (v2.5e)**: `inspectMidiTrackTail()` checks for a canonical EOT marker at the declared MTrk tail and restores the file position. `midiTrackHasFinalEot` permits intermediate EOT events only when that marker is found and track bytes remain. This is a tail-marker heuristic, not full-track validation. The scheduler retains its declared track-boundary and malformed-event protections; BPM preview uses the same compatibility rule.
 
 ### 2.2 Data flow (runtime)
 
@@ -111,10 +112,14 @@ variable-length patterns (e.g., 1-bar or odd meters) to the firmware engine, rev
 ### 3.4 ADP header (binary) representation
 
 The sketch defines an `ADPHeader` struct with fields such as:
-- `version`, `gridCode`, `length`, `slots`, `ppqn`, `swing`, `tempo`, `crc16`, `payloadBytes`
+- `version`, `gridCode`, `length`, `slots`, `ppqn`, `reserved`, `tempo`, `instrumentSetId`, `adtCrc16`, `payloadBytes`
 …and a slot-to-drum-note mapping table `ADP_SLOT_NOTE[12]`.
 
 (ADP parsing and conversion to `PatternEvent[]` happens in the Storage module.)
+- `adtCrc16` is the source ADT CRC per ADP v2.2 specification §5.1, **not** the ADP payload checksum. The player validates ADP structure/lengths, not the source ADT CRC.
+- `PAT_MAX_EVENTS` remains 128; `adpPayload` remains 512 B. An oversized, malformed, unreadable, or empty-sounding pattern is rejected rather than partially played. Packed rests do not consume event capacity.
+- `PatternLoadError` and `resetPatternBuffer()` clear event count/index, loop length, and loaded state on failure. The pattern play UI reports the reason; ALL advance stops safely if the next file cannot load.
+- `currentGenrePatternCount()`, `selectedPatternCount()` and `clampListCursor()` bound selection and keep empty-list cursors at zero.
 
 ### 3.5 Song playback timing state
 

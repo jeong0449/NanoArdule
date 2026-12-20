@@ -34,17 +34,13 @@ uint8_t internalCursor = 0;
 bool    internalModePlaying = false;
 
 bool loadInternalPatternIntoMemory(uint8_t pid) {
-  if (pid >= EMERGENCY_PATTERN_COUNT) return false;
-
-  patEventCount   = 0;
-  patEventIndex   = 0;
-  patLoopLenTicks = 0;
-  patLoaded       = false;
+  resetPatternBuffer(PAT_LOAD_OK);
+  if (pid >= EMERGENCY_PATTERN_COUNT) return resetPatternBuffer(PAT_LOAD_EMPTY);
 
   uint16_t base = pgm_read_word(&emergencyOffsets[pid]);
   const uint8_t *record = emergencyPayload + base;
   uint8_t stepsInBar = pgm_read_byte(record);
-  if (stepsInBar == 0 || (stepsInBar & 3u)) return false;
+  if (stepsInBar == 0 || (stepsInBar & 3u)) return resetPatternBuffer(PAT_LOAD_FORMAT);
   uint16_t slotMask = pgm_read_byte(record + 1);
   slotMask |= (uint16_t)pgm_read_byte(record + 2) << 8;
   uint8_t stride = stepsInBar >> 2;
@@ -72,7 +68,7 @@ bool loadInternalPatternIntoMemory(uint8_t pid) {
       uint8_t acc = (pgm_read_byte(grid) >> shift) & 3u;
       grid += stride;
       if (acc == 0) continue;
-      if (patEventCount >= PAT_MAX_EVENTS) continue;
+      if (patEventCount >= PAT_MAX_EVENTS) return resetPatternBuffer(PAT_LOAD_EVENTS);
 
       uint8_t note = ADP_SLOT_NOTE[slot];
       uint8_t vel  = (acc >= 3 ? 112 : (acc == 2 ? 96 : 64));
@@ -86,10 +82,7 @@ bool loadInternalPatternIntoMemory(uint8_t pid) {
   }
 
   patLoopLenTicks = (uint16_t)barTicks;
-  if (patEventCount == 0 || patLoopLenTicks == 0) {
-    patLoaded = false;
-    return false;
-  }
+  if (patEventCount == 0) return resetPatternBuffer(PAT_LOAD_EMPTY);
 
   // BPM timing for pattern preview
   usPerQuarter = 60000000UL / (uint32_t)patternBpm;
@@ -103,6 +96,9 @@ bool loadInternalPatternIntoMemory(uint8_t pid) {
 
 void startInternalPatternPlayback(uint8_t pid) {
   stopAllPlaybackAndReset(true);
+  internalModePlaying = false;
+  previewAllMode = false;
+  previewLoopCount = 0;
   if (!loadInternalPatternIntoMemory(pid)) return;
 
   internalModePlaying = true;

@@ -11,7 +11,7 @@
   - Preview All (no preload, single pattern buffer)
 */
 
-#define FIRMWARE_VERSION "2.5c"
+#define FIRMWARE_VERSION "2.5e"
 
 #include <string.h>
 #include "ArduleCompact.h"
@@ -33,11 +33,20 @@
 void stopAllPlaybackAndReset(bool toIdle);
 void handleEndOfTrackEvent();
 void resumeSongPlayback();
+enum PatternLoadError : uint8_t;
+static bool resetPatternBuffer(PatternLoadError error);
 
 // SONG UI preview: read BPM from selected .MID/.ADS
 bool readSongBpmFromPath(const char *path, bool isAds, uint16_t &bpmOut);
 
 struct LongPressState;
+struct SongInfo;
+struct ADPHeader;
+
+// Explicit prototypes prevent Arduino's generated declarations from preceding
+// the definitions of the storage module's custom types.
+void loadSongsFromFolder(const char *path, SongInfo *arr, uint8_t &count);
+bool readAdpHeaderAndPayload(File &f, ADPHeader &hdr, uint16_t &payloadLen);
 
 //////////////////// Pins ////////////////////
 #define LCD_COLS      16
@@ -178,6 +187,7 @@ File playFile;
 const uint16_t PATTERN_PPQ = 480;  // Fixed engine grid for ADP and INTERNAL.
 uint16_t songPPQ        = 480;    // MIDI/ADS file division, SONG only.
 uint32_t midiTrackRemaining = 0;
+bool midiTrackHasFinalEot = false; // compatibility: terminal EOT signature at declared track end
 bool songMidiUnsupported = false;
 bool songTimingError = false;
 
@@ -227,6 +237,23 @@ PatternEngineState* patCur = &patA;
 #define patLoopLenTicks (patCur->loopLenTicks)
 #define patLoopStartUs  (patCur->loopStartUs)
 #define patLoaded       (patCur->loaded)
+
+// Load failures must never leave a partially playable buffer.
+enum PatternLoadError : uint8_t {
+  PAT_LOAD_OK, PAT_LOAD_FILE, PAT_LOAD_FORMAT, PAT_LOAD_EVENTS,
+  PAT_LOAD_PAYLOAD, PAT_LOAD_EMPTY
+};
+PatternLoadError patternLoadError = PAT_LOAD_OK;
+
+static bool resetPatternBuffer(PatternLoadError error) {
+  patEventCount = 0;
+  patEventIndex = 0;
+  patLoopLenTicks = 0;
+  patLoaded = false;
+  patternLoadError = error;
+  return false; // permits direct return on a loader failure
+}
+
 
 // 2마디 기준 비트 엔진 (4/4 → 8박)
 const uint8_t BEATS_PER_BAR   = 4;
@@ -310,10 +337,10 @@ struct ADPHeader {
   uint8_t length;
   uint8_t slots;
   uint16_t ppqn;
-  uint8_t swing;
-  uint16_t tempo;
   uint8_t reserved;
-  uint16_t crc16;
+  uint16_t tempo;
+  uint8_t instrumentSetId;
+  uint16_t adtCrc16;  // provenance: source ADT, NOT a checksum of this ADP payload
   uint32_t payloadBytes;
 };
 
@@ -340,6 +367,11 @@ static uint8_t adpPayload[512];
 int16_t patGenreCursor = 0;
 int16_t patListCursor  = 0;
 uint8_t currentGenreIndex = 0;
+
+uint8_t currentGenrePatternCount() {
+  return currentGenreIndex < genreCount ? genres[currentGenreIndex].count : 0;
+}
+
 
 // SONGS 목록
 const uint8_t MAX_SONGS = 48;
@@ -531,6 +563,18 @@ static uint8_t lastGenreForList = 255;// Used to decide whether to restore or re
 
 // SD 상태
 bool sdOK = false;
+
+uint16_t selectedPatternCount() {
+  return internalBrowserActive ? EMERGENCY_PATTERN_COUNT :
+         (sdOK ? currentGenrePatternCount() : 0);
+}
+
+// A zero-length list always has cursor 0, never -1 or an accumulated offset.
+void clampListCursor(int16_t &cursor, uint16_t count) {
+  if (!count || cursor < 0) cursor = 0;
+  else if (cursor >= (int16_t)count) cursor = (int16_t)count - 1;
+}
+
 
 //////////////////// 공통 유틸 ////////////////////
 
@@ -785,6 +829,14 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
         genreCount = 0;
         patternCount = 0;
         songCount = 0;
+        songsFileCursor = 0;
+        currentSongIsADS = false;
+        songBpm = 0;
+        songListFullActive = false;
+        patGenreCursor = 0;
+        patListCursor = 0;
+        currentGenreIndex = 0;
+        resetPatternBuffer(PAT_LOAD_OK);
         lcdPrintLines(F("SD Initializing"), F("Please wait"));
         if (initSDWithRetry()) {
           loadPatternIndexFile();
@@ -959,14 +1011,12 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       }
       if(delta != 0) {
         patGenreCursor += (delta > 0 ? 1 : -1);
-        if(patGenreCursor < 0) patGenreCursor = 0;
-        if(patGenreCursor >= (int16_t)genreCount) patGenreCursor = genreCount-1;
+        clampListCursor(patGenreCursor, genreCount);
         showPatternGenreScreen();
       }
       if(bpmUpClick || bpmDnClick) {
         patGenreCursor += (bpmUpClick ? 1 : -1);
-        if(patGenreCursor < 0) patGenreCursor = 0;
-        if(patGenreCursor >= (int16_t)genreCount) patGenreCursor = genreCount-1;
+        clampListCursor(patGenreCursor, genreCount);
         showPatternGenreScreen();
       }
       // A6 short click: cycle genre sort order (N↓ -> N↑ -> A→Z -> Z→A)
@@ -974,8 +1024,9 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
         indicateButtonFeedback();
         cycleGenreSortModeAndKeepSelection();
       }
-      if(encClick) {
+      if(encClick && genreCount > 0) {
         indicateButtonFeedback();
+        clampListCursor(patGenreCursor, genreCount);
         uint8_t selGenre = genreOrder[(uint8_t)patGenreCursor];
         currentGenreIndex = selGenre;
         uiMode = UIMODE_PAT_LIST;
@@ -995,34 +1046,20 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
     case UIMODE_PAT_LIST:
       if(delta != 0) {
         patListCursor += (delta > 0 ? 1 : -1);
-        if (internalBrowserActive) {
-          int16_t cnt = (int16_t)EMERGENCY_PATTERN_COUNT;
-          if (patListCursor < 0) patListCursor = 0;
-          if (cnt > 0 && patListCursor >= cnt) patListCursor = cnt - 1;
-          internalCursor = (uint8_t)patListCursor;
-        } else if(genreCount > 0) {
-          uint8_t cnt = genres[currentGenreIndex].count;
-          if(patListCursor < 0) patListCursor = 0;
-          if(patListCursor >= (int16_t)cnt) patListCursor = cnt-1;
-        }
+        clampListCursor(patListCursor, selectedPatternCount());
+        if (internalBrowserActive) internalCursor = (uint8_t)patListCursor;
         showPatternListScreen();
       }
       if(bpmUpClick || bpmDnClick) {
         patListCursor += (bpmUpClick ? 1 : -1);
-        if (internalBrowserActive) {
-          int16_t cnt = (int16_t)EMERGENCY_PATTERN_COUNT;
-          if (patListCursor < 0) patListCursor = 0;
-          if (cnt > 0 && patListCursor >= cnt) patListCursor = cnt - 1;
-          internalCursor = (uint8_t)patListCursor;
-        } else if(genreCount > 0) {
-          uint8_t cnt = genres[currentGenreIndex].count;
-          if(patListCursor < 0) patListCursor = 0;
-          if(patListCursor >= (int16_t)cnt) patListCursor = cnt-1;
-        }
+        clampListCursor(patListCursor, selectedPatternCount());
+        if (internalBrowserActive) internalCursor = (uint8_t)patListCursor;
         showPatternListScreen();
       }
-      if(encClick) {
+      if(encClick && selectedPatternCount() > 0) {
         indicateButtonFeedback();
+        clampListCursor(patListCursor, selectedPatternCount());
+        patternLoadError = PAT_LOAD_OK;
         uiMode = UIMODE_PAT_SINGLE;
         playState = PLAYSTATE_IDLE;
         previewAllMode   = false;
@@ -1127,8 +1164,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       // F09: previous/next pattern, wrapping within the current list.
       // READY stays READY; PLAYING or PAUSED starts the new pattern immediately.
       if ((bpmUpClick || bpmDnClick) && !stopClick && !playClick && !encLong) {
-        int16_t cnt = internalBrowserActive ? (int16_t)EMERGENCY_PATTERN_COUNT :
-            (sdOK && currentGenreIndex < genreCount ? genres[currentGenreIndex].count : 0);
+        int16_t cnt = selectedPatternCount();
         if (cnt > 0) {
           indicateButtonFeedback();
           bool restart = playState != PLAYSTATE_IDLE;
@@ -1137,6 +1173,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
             internalModePlaying = false;
             patLoaded = false;
           }
+          patternLoadError = PAT_LOAD_OK;
           patListCursor += bpmUpClick ? 1 : -1;
           if (patListCursor < 0) patListCursor = cnt - 1;
           if (patListCursor >= cnt) patListCursor = 0;
@@ -1211,28 +1248,16 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
     case UIMODE_SONGS_FILELIST:
       if(delta != 0) {
         songsFileCursor += (delta > 0 ? 1 : -1);
-        {
-          uint8_t count = songCount;
-          if(count > 0) {
-            if(songsFileCursor < 0) songsFileCursor = 0;
-            if(songsFileCursor >= (int16_t)count) songsFileCursor = count-1;
-          }
-        }
+        clampListCursor(songsFileCursor, songCount);
         showSongsFileListScreen();
       }
       if(bpmUpClick || bpmDnClick) {
         songsFileCursor += (bpmUpClick ? 1 : -1);
-        {
-          uint8_t count = songCount;
-          if(count > 0) {
-            if(songsFileCursor < 0) songsFileCursor = 0;
-            if(songsFileCursor >= (int16_t)count) songsFileCursor = count-1;
-          }
-        }
+        clampListCursor(songsFileCursor, songCount);
         showSongsFileListScreen();
       }
 
-      if (encClick) {
+      if (encClick && songCount > 0) {
         indicateButtonFeedback();
         uiMode = UIMODE_SONG_PLAY;
         playState = PLAYSTATE_IDLE;

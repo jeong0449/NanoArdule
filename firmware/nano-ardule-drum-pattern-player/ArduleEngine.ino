@@ -477,57 +477,50 @@ void serviceAdsPlayback() {
 //////////////////// 패턴 / SONG 재생 ////////////////////
 
 void startSinglePatternPlayback() {
-  if (!sdOK) return;
-  if (!buildCurrentPatternFilePath(currentFilePath, sizeof(currentFilePath))) return;
-  if (!loadCurrentPatternIntoMemory()) return;
+  resetPatternBuffer(PAT_LOAD_OK);
+  if (!sdOK || !buildCurrentPatternFilePath(currentFilePath, sizeof(currentFilePath))) {
+    resetPatternBuffer(PAT_LOAD_FILE);
+  } else if (loadCurrentPatternIntoMemory()) {
+    beginLoadedPatternPlayback();
+    return;
+  }
 
-  beginLoadedPatternPlayback();
+  // In particular, failure during automatic ALL advance used to leave
+  // PLAYING set while patLoaded was false, with the engine stuck.
+  if (playState != PLAYSTATE_IDLE || playSource != PLAY_SRC_NONE)
+    stopAllPlaybackAndReset(true);
+  previewAllMode = false;
+  previewLoopCount = 0;
 }
 
 void startAutoPatternPreview() {
-  if (!sdOK) return;
-  if (genreCount == 0) return;
-
-  uint8_t gidx = currentGenreIndex;
-  uint8_t cnt  = genres[gidx].count;
-  if (cnt == 0) return;
-
-  if (patListCursor < 0) patListCursor = 0;
-  if (patListCursor >= (int16_t)cnt) patListCursor = cnt - 1;
-
-  previewAllMode   = true;
+  if (!sdOK || !currentGenrePatternCount()) return;
+  previewAllMode = true;
   previewLoopCount = 0;
-
   uiMode = UIMODE_PAT_SINGLE;
-
-  // 1) 실제 재생을 시작해서 playState를 PLAYSTATE_PLAYING으로 만들고
   startSinglePatternPlayback();
-
-  // 2) 그 상태를 기준으로 화면 갱신
   showPatternPlayScreen();
 }
 
 void advanceAutoPatternPreview() {
   if (!previewAllMode) return;
 
-  uint8_t cnt = genreCount ? genres[currentGenreIndex].count : 0;
+  uint8_t cnt = currentGenrePatternCount();
   int16_t next = patListCursor + 1;
   if (cnt == 0 || next >= (int16_t)cnt) {
-    previewAllMode   = false;
+    previewAllMode = false;
     previewLoopCount = 0;
     stopAllPlaybackAndReset(true);
-    patLoaded = false;
-    patEventIndex = 0;
+    resetPatternBuffer(PAT_LOAD_OK);
     uiMode = UIMODE_PAT_LIST;
     showPatternListScreen();
     return;
   }
 
-  patListCursor     = next;
-  previewLoopCount  = 0;
-
-  showPatternPlayScreen();
+  patListCursor = next;
+  previewLoopCount = 0;
   startSinglePatternPlayback();
+  showPatternPlayScreen();
 }
 
 void startSongPlayback() {
@@ -594,6 +587,7 @@ void handleEndOfTrackEvent() {
     adsHaveNext = false;
     runningStatus = 0;
     midiTrackRemaining = 0;
+    midiTrackHasFinalEot = false;
     stopAllPlaybackAndReset(true);
     if (uiMode == UIMODE_SONG_PLAY) showSongPlayScreen();
   }
@@ -702,7 +696,11 @@ void serviceSongPlayback() {
 
   haveNextEvent = false;
   if (ev.status == 0xFF && ev.d1 == 0x2F) {
-    handleEndOfTrackEvent();
+    // Honor terminal EOT at its scheduled time. For merged files with
+    // a final EOT signature at the MTrk boundary, consume intermediate
+    // EOTs without closing the track; all following reads remain bounded.
+    if (!midiTrackRemaining || !midiTrackHasFinalEot)
+      handleEndOfTrackEvent();
     return;
   }
 

@@ -317,10 +317,12 @@ bool getPatternFileBaseByGenreIndex_cached(uint8_t gidx, uint8_t nth,
 
 void loadSongsFromFolder(const char *path, SongInfo *arr, uint8_t &count) {
   count = 0;
+  songListFullActive = false;
   if(!sdOK) return;
 
   File dir = SD.open(path);
   if(!dir || !dir.isDirectory()) {
+    dir.close();
     return;
   }
 
@@ -358,10 +360,9 @@ void loadSongsFromFolder(const char *path, SongInfo *arr, uint8_t &count) {
 
 
 bool buildCurrentPatternFilePath(char *outPath, size_t outSize) {
-  if (genreCount == 0) return false;
   uint8_t gidx = currentGenreIndex;
-  uint8_t cnt  = genres[gidx].count;
-  if (cnt == 0) return false;
+  uint8_t cnt = currentGenrePatternCount();
+  if (cnt == 0) { patListCursor = 0; return false; }
   if (patListCursor < 0) patListCursor = 0;
   if (patListCursor >= (int16_t)cnt) patListCursor = cnt - 1;
 
@@ -379,7 +380,11 @@ bool buildCurrentPatternFilePath(char *outPath, size_t outSize) {
 bool buildCurrentSongFilePath(char *outPath, size_t outSize) {
   SongInfo *arr   = songList;
   uint8_t   count = songCount;
-  if (count == 0) return false;
+  if (count == 0) {
+    currentSongIsADS = false;
+    songsFileCursor = 0;
+    return false;
+  }
   if (songsFileCursor < 0) songsFileCursor = 0;
   if (songsFileCursor >= (int16_t)count) songsFileCursor = count - 1;
 
@@ -520,6 +525,22 @@ static __attribute__((noinline)) bool readMidiTrackHeader(File &f, uint32_t &len
   return len > 0 && f.position() <= f.size() && len <= f.size() - f.position();
 }
 
+// Some merged Type 0 tracks contain intermediate EOT events. Permit a
+// continuation only if the declared MTrk ends with a canonical FF 2F 00.
+// Check once before scheduling playback; restore the exact stream position.
+// This is a bounded tail-signature compatibility check, not a full pre-scan.
+static bool inspectMidiTrackTail(File &f, uint32_t remaining, bool &hasFinalEot) {
+  hasFinalEot = false;
+  if (remaining < 3) return true;
+  uint32_t pos = f.position();
+  if (!f.seek(pos + remaining - 3UL)) return false;
+  uint8_t tail[3];
+  bool readOk = f.read(tail, sizeof(tail)) == sizeof(tail);
+  if (!f.seek(pos) || !readOk) return false;
+  hasFinalEot = tail[0] == 0xFF && tail[1] == 0x2F && tail[2] == 0;
+  return true;
+}
+
 static bool sniffMidBpm(File &f, uint16_t &bpmOut) {
   // Parse events, not raw byte signatures (which may occur inside meta/SysEx).
   uint16_t format, ntrks, div;
@@ -538,6 +559,9 @@ static bool sniffMidBpm(File &f, uint16_t &bpmOut) {
       return true;
     }
     if (ev.status == 0xFF && ev.d1 == 0x2F) {
+      bool hasFinalEot = false;
+      if (!inspectMidiTrackTail(f, remaining, hasFinalEot)) return false;
+      if (remaining && hasFinalEot) continue;
       bpmOut = 120; // SMF default tempo if no Set Tempo event exists.
       return true;
     }
@@ -562,6 +586,7 @@ bool readSongBpmFromPath(const char *path, bool isAds, uint16_t &bpmOut) {
 
 bool readAdpHeaderAndPayload(File &f, ADPHeader &hdr, uint16_t &payloadLen) {
   payloadLen = 0;
+  patternLoadError = PAT_LOAD_FORMAT;
 
   uint8_t h[20];
   int n = f.read(h, 20);
@@ -576,10 +601,11 @@ bool readAdpHeaderAndPayload(File &f, ADPHeader &hdr, uint16_t &payloadLen) {
   hdr.length    = h[6];
   hdr.slots     = h[7];
   hdr.ppqn      = (uint16_t)h[8] | ((uint16_t)h[9] << 8);
-  hdr.swing     = h[10];
+  hdr.reserved  = h[10];
   hdr.tempo     = (uint16_t)h[11] | ((uint16_t)h[12] << 8);
-  hdr.reserved  = h[13];
-  hdr.crc16     = (uint16_t)h[14] | ((uint16_t)h[15] << 8);
+  hdr.instrumentSetId = h[13];
+  // ADP v2.2 specifies CRC of the SOURCE ADT, not this binary payload.
+  hdr.adtCrc16     = (uint16_t)h[14] | ((uint16_t)h[15] << 8);
   hdr.payloadBytes =
       (uint32_t)h[16] |
       ((uint32_t)h[17] << 8) |
@@ -590,32 +616,38 @@ bool readAdpHeaderAndPayload(File &f, ADPHeader &hdr, uint16_t &payloadLen) {
       hdr.magic[2] != 'P' || hdr.magic[3] != '2') {
     return false;
   }
+  if (hdr.version != 22 || hdr.gridCode > 2) return false;
   if (hdr.length == 0 || hdr.length > 48) return false;
   if (hdr.slots == 0 || hdr.slots > 12)   return false;
-
-  int r = f.read(adpPayload, sizeof(adpPayload));
-  if (r <= 0) return false;
-  payloadLen = (uint16_t)r;
+  // Every step needs at least its count byte. The header's declared payload
+  // must match the actual file, not a silently truncated buffer read.
+  uint32_t fileSize = f.size();
+  if (fileSize < 20UL || hdr.payloadBytes < hdr.length || hdr.payloadBytes != fileSize - 20UL)
+    return false;
+  if (hdr.payloadBytes > sizeof(adpPayload)) {
+    patternLoadError = PAT_LOAD_PAYLOAD;
+    return false;
+  }
+  payloadLen = (uint16_t)hdr.payloadBytes;
+  if (f.read(adpPayload, payloadLen) != (int)payloadLen) return false;
+  patternLoadError = PAT_LOAD_OK;
   return true;
 }
 
 
 bool loadCurrentPatternIntoMemory() {
-  patEventCount   = 0;
-  patEventIndex   = 0;
-  patLoopLenTicks = 0;
-  patLoaded       = false;
+  resetPatternBuffer(PAT_LOAD_OK);
 
-  if (!sdOK) return false;
+  if (!sdOK) return resetPatternBuffer(PAT_LOAD_FILE);
 
   File f = SD.open(currentFilePath);
-  if (!f) return false;
+  if (!f) return resetPatternBuffer(PAT_LOAD_FILE);
 
   ADPHeader hdr;
   uint16_t payloadLen = 0;
   bool ok = readAdpHeaderAndPayload(f, hdr, payloadLen);
   f.close();
-  if (!ok) return false;
+  if (!ok) return resetPatternBuffer(patternLoadError);
 
   uint8_t lengthSteps = hdr.length;
   uint8_t slotsUsed   = hdr.slots;
@@ -625,48 +657,33 @@ bool loadCurrentPatternIntoMemory() {
   uint32_t stepTicks = twoBarTicks / (uint32_t)lengthSteps;
   if (stepTicks == 0) stepTicks = 1;
 
-  patEventCount = 0;
   uint16_t pos = 0;
+  // Decode exactly the declared step count, with every packed hit in bounds.
+  for (uint8_t step = 0; step < lengthSteps; step++) {
+    if (pos >= payloadLen) return resetPatternBuffer(PAT_LOAD_FORMAT);
+    uint8_t count = adpPayload[pos++];
+    if (count > payloadLen - pos) return resetPatternBuffer(PAT_LOAD_FORMAT);
+    uint16_t baseTick = (uint16_t)((uint32_t)step * stepTicks);
 
-  while (pos < payloadLen) {
-    for (uint8_t step = 0; step < lengthSteps; step++) {
-      if (pos >= payloadLen) break;
+    for (uint8_t i = 0; i < count; i++) {
+      uint8_t hit = adpPayload[pos++];
+      uint8_t slot = (hit >> 2) & 0x0F;
+      uint8_t acc = hit & 0x03;
+      if (slot >= slotsUsed) return resetPatternBuffer(PAT_LOAD_FORMAT);
+      if (acc == 0) continue;  // rest does not consume the event buffer
+      if (patEventCount >= PAT_MAX_EVENTS)
+        return resetPatternBuffer(PAT_LOAD_EVENTS);
 
-      uint8_t count = adpPayload[pos++];
-      uint32_t baseTick32 = (uint32_t)step * stepTicks;
-      if (baseTick32 > twoBarTicks) baseTick32 = twoBarTicks;
-      uint16_t baseTick = (uint16_t)baseTick32;
-
-      for (uint8_t i = 0; i < count; i++) {
-        if (pos >= payloadLen) break;
-        uint8_t hit  = adpPayload[pos++];
-        uint8_t slot = (hit >> 2) & 0x0F;
-        uint8_t acc  = hit & 0x03;
-
-        if (slot >= slotsUsed) continue;
-        if (acc == 0) continue;
-        if (patEventCount >= PAT_MAX_EVENTS) continue;
-
-        uint8_t note = ADP_SLOT_NOTE[slot];
-        uint8_t vel  = (acc >= 3 ? 112 : (acc == 2 ? 96 : 64));
-
-        PatternEvent &ev = patEvents[patEventCount++];
-
-        ev.tick   = baseTick;
-        ev.status = 0x99;
-        ev.d1     = note;
-        ev.d2     = vel;
-      }
+      PatternEvent &ev = patEvents[patEventCount++];
+      ev.tick = baseTick;
+      ev.status = 0x99;
+      ev.d1 = ADP_SLOT_NOTE[slot];
+      ev.d2 = (acc >= 3 ? 112 : (acc == 2 ? 96 : 64));
     }
-    break;
   }
-
+  if (pos != payloadLen) return resetPatternBuffer(PAT_LOAD_FORMAT);
+  if (patEventCount == 0) return resetPatternBuffer(PAT_LOAD_EMPTY);
   patLoopLenTicks = (uint16_t)twoBarTicks;
-
-  if (patEventCount == 0 || patLoopLenTicks == 0) {
-    patLoaded = false;
-    return false;
-  }
 
   usPerQuarter = 60000000UL / (uint32_t)patternBpm;
   if (usPerQuarter == 0) usPerQuarter = 1;
@@ -682,6 +699,7 @@ bool loadCurrentPatternIntoMemory() {
 
 
 bool openCurrentMidiSongFile() {
+  midiTrackHasFinalEot = false;
   if (songBpm < 20 || songBpm > 300) return false;
   if (playFileOpen) {
     playFile.close();
@@ -707,6 +725,10 @@ bool openCurrentMidiSongFile() {
     return false;
   }
 
+  if (!inspectMidiTrackTail(playFile, trackLen, midiTrackHasFinalEot)) {
+    playFile.close();
+    return false;
+  }
   songPPQ = div;
   midiTrackRemaining = trackLen;
   songNativeQuarterUs = 500000UL; // SMF default before tempo events

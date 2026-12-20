@@ -43,7 +43,7 @@ enum UiMode {UIMODE_SONG_PLAY,UIMODE_PARAM_MENU};
 PlaySource playSource=PLAY_SRC_NONE;
 PlayState playState=PLAYSTATE_IDLE;
 UiMode uiMode=UIMODE_SONG_PLAY;
-bool songTimingError=false,songMidiUnsupported=false,playFileOpen=false,haveNextEvent=false,endOfTrack=false,currentSongIsADS=false,adsHaveNext=false,multiSongBurstGuard=false;
+bool midiTrackHasFinalEot=false,songTimingError=false,songMidiUnsupported=false,playFileOpen=false,haveNextEvent=false,endOfTrack=false,currentSongIsADS=false,adsHaveNext=false,multiSongBurstGuard=false;
 uint8_t runningStatus=0;
 uint16_t songPPQ=480,songReferenceBpm=120;
 const uint16_t PATTERN_PPQ=480;
