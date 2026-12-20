@@ -53,6 +53,7 @@ bool readButtonReleaseClick(uint8_t pin, bool &latch, uint32_t &downMs, uint32_t
 void indicateButtonFeedback() {
   digitalWrite(LED_A0, HIGH);
   btnLedOffAt = millis() + BTN_LED_MS;
+  btnLedActive = true;
 }
 
 bool checkLongPressState(uint8_t pin, LongPressState &st, uint32_t nowMs) {

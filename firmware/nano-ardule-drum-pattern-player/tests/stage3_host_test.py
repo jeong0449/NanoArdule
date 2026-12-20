@@ -2,11 +2,11 @@ from pathlib import Path
 import subprocess
 import tempfile
 d=Path(__file__).resolve().parents[1]
-s=(d/'ArduleStorage.ino').read_text()
-e=(d/'ArduleEngine.ino').read_text()
+s=(d/'ArduleStorage.ino').read_text(encoding='utf-8')
+e=(d/'ArduleEngine.ino').read_text(encoding='utf-8')
 # Extract directly from modified sources, including actual parser and scheduler.
 storage=s[s.index('int readFileByte(File &f) {'):s.index('bool readAdpHeaderAndPayload(')]
-m=(d/'nano-ardule-drum-pattern-player.ino').read_text()
+m=(d/'nano-ardule-drum-pattern-player.ino').read_text(encoding='utf-8')
 preview=m[m.index('void updateSongPreviewBpm() {'):m.index('// PREVIEW ALL 모드')]
 bpm_vars=m[m.index('int16_t patternBpm ='):m.index('void updateSongPreviewBpm() {')]
 
@@ -43,7 +43,7 @@ enum UiMode {UIMODE_SONG_PLAY,UIMODE_PARAM_MENU};
 PlaySource playSource=PLAY_SRC_NONE;
 PlayState playState=PLAYSTATE_IDLE;
 UiMode uiMode=UIMODE_SONG_PLAY;
-bool songMidiUnsupported=false,playFileOpen=false,haveNextEvent=false,endOfTrack=false,currentSongIsADS=false,adsHaveNext=false,multiSongBurstGuard=false;
+bool songTimingError=false,songMidiUnsupported=false,playFileOpen=false,haveNextEvent=false,endOfTrack=false,currentSongIsADS=false,adsHaveNext=false,multiSongBurstGuard=false;
 uint8_t runningStatus=0;
 uint16_t songPPQ=480,songReferenceBpm=120;
 const uint16_t PATTERN_PPQ=480;
@@ -64,6 +64,7 @@ void showSongPlayScreen(){++refreshes;}
 std::vector<std::vector<uint8_t>> emitted;
 void emitChannelMessage(uint8_t st,uint8_t a,uint8_t b){if(st>=0x80&&st<0xF0)emitted.push_back({st,a,b});}
 void serviceAdsPlayback(){}
+void handleEndOfTrackEvent();
 '''
 tests=r'''
 static std::vector<uint8_t> smf(std::vector<uint8_t> track,uint16_t fmt=0,uint16_t tracks=1,uint16_t ppq=480,uint32_t declared=0){
@@ -125,7 +126,8 @@ int main(){
  std::cout<<"PASS: Type 0/1/header validation; tempo sniff; VLQ/track boundaries; EOT scheduling/cleanup; PPQN and BPM isolation; MIDI and ADS BPM adjustment; MULTI pending event.\n";
 }
 '''
-with tempfile.TemporaryDirectory() as td:
- p=Path(td)/'stage3.cpp';p.write_text(prefix+bpm_vars+storage+preview+open_midi+beat+change+end+service+tests)
- subprocess.run(['g++','-std=c++11','-Wall','-Wextra','-Wno-unused-function','-I',str(d),str(p),'-o',td+'/stage3'],check=True)
- subprocess.run([td+'/stage3'],check=True)
+if __name__ == "__main__":
+ with tempfile.TemporaryDirectory() as td:
+  p=Path(td)/'stage3.cpp';p.write_text(prefix+bpm_vars+storage+preview+open_midi+beat+change+end+service+tests, encoding="utf-8")
+  subprocess.run(['g++','-std=c++11','-Wall','-Wextra','-Wno-unused-function','-I',str(d),str(p),'-o',str(Path(td)/'stage3.exe')],check=True)
+  subprocess.run([str(Path(td)/'stage3.exe')],check=True)

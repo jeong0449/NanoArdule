@@ -1,8 +1,8 @@
 # Nano Ardule Drum Pattern Player (Firmware) — Structure Map
 
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-20
 
-**Firmware version:** v2.5a (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
+**Firmware version:** v2.5c (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
 
 >
 > Target board (per sketch header): **Arduino Nano Every (ATmega4809)**.  
@@ -20,7 +20,9 @@ nano-ardule-drum-pattern-player/
 ├─ ArduleUI.ino                              # LCD UI screens + settings/params rendering
 ├─ ArduleInput.ino                           # buttons/encoder input handling
 ├─ ArduleInternal.ino                        # built-in/emergency pattern loader
-└─ GMDrumNames.h                             # GM drum note -> 8-char name lookup
+├─ GMDrumNames.h                             # GM drum note -> 8-char name lookup
+├─ ArduleCompact.h                           # bounded formatting and timing arithmetic
+└─ tests/                                    # stage3_host_test.py, stage4_host_test.py
 ```
 
 ---
@@ -120,8 +122,11 @@ Globals include:
 - `PATTERN_PPQ` (fixed 480 for ADP and INTERNAL); `songPPQ` (file-specific MIDI/ADS division)
 - `patternBpm` (shared user tempo for PATTERNS/INTERNAL, initially 120); `songBpm` (independent tempo reset from the selected MIDI/ADS file)
 - `usPerQuarter`, `usPerTick`
-- `nextEventUs`, `haveNextEvent`, `endOfTrack`, `runningStatus`
+- `nextEventUs`, `haveNextEvent`, `endOfTrack`, `runningStatus`, `songTimingError`
 - `File playFile`, `playFileOpen`, `currentFilePath[32]`
+- `deadlineReached()`, `advanceTickDeadline()`, `scaleBpm32Checked()` (in ArduleCompact.h): wrap-safe deadlines and checked timing arithmetic; single future waits are limited to 0x7FFFFFFF microseconds (including any existing future lead). Invalid waits or descending ADS ticks stop SONG playback with TIMING ERROR.
+- `resumeSongPlayback()`: shift both the pending SONG deadline and the MULTI warm-up base across pause/resume.
+- `serviceUiTimeouts()`: wrap-safe LED/overlay deadlines; explicit active flags allow deadline zero.
 
 ---
 

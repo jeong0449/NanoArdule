@@ -133,7 +133,7 @@ void serviceBeatEngine() {
   uint32_t now = millis();
 
   // 비트 LED 끄기
-  if(beatLedPin >= 0 && now >= beatLedOffAtMs) {
+  if(beatLedPin >= 0 && deadlineReached(now, beatLedOffAtMs)) {
     digitalWrite(beatLedPin, LOW);
     beatLedPin = -1;
   }
@@ -141,7 +141,7 @@ void serviceBeatEngine() {
   if(playState != PLAYSTATE_PLAYING) return;
   if(playSource == PLAY_SRC_SONG)    return; // SONG은 별도(또는 나중에 확장)
 
-  if(now >= nextBeatMs) {
+  if(deadlineReached(now, nextBeatMs)) {
     clearBeatLeds();
 
     // 패턴 재생 시 비트 표시
@@ -172,6 +172,7 @@ void sendMidiByte(uint8_t b) {
   MIDI_SERIAL.write(b);
   digitalWrite(LED_TX, HIGH);
   txLedOffAtMs = millis() + 10;
+  txLedActive = true;
 }
 
 void sendMidiMessage3(uint8_t st, uint8_t d1, uint8_t d2) {
@@ -261,7 +262,7 @@ bool isMetronomeRunning() {
 void processMetronomeClick() {
   uint32_t now = millis();
   if (!metroRunning) return;
-  if (now < metroNextBeatMs) return;
+  if (!deadlineReached(now, metroNextBeatMs)) return;
 
   bool isAccent = (metroAccentEnabled && (metroBeatIndex == 0));
 
@@ -272,6 +273,7 @@ void processMetronomeClick() {
   if (isAccent) {
     digitalWrite(LED_A0, HIGH);
     metroAccentOffAtMs = now + 50;
+    metroAccentActive = true;
   }
 
   metroBeatIndex++;
@@ -314,7 +316,7 @@ static uint32_t readU32LE(File &f) {
   return v;
 }
 
-static bool readNextAdsEvent() {
+static bool readNextAdsEvent(uint32_t nowUs) {
   if (!playFileOpen) return false;
   if (adsEventsRead >= adsEventCount) return false;
 
@@ -345,7 +347,11 @@ if ((adsNextEv.status & 0x80) == 0) {
     adsNextEv.status = (uint8_t)((adsNextEv.status & 0xF0) | (adsChannel & 0x0F));
   }
 
-  nextEventUs += (adsNextEv.tick - adsPreviousTick) * usPerTick;
+  if (adsNextEv.tick < adsPreviousTick ||
+      !advanceTickDeadline(nextEventUs, nowUs, adsNextEv.tick - adsPreviousTick, usPerTick)) {
+    songTimingError = true;
+    return false;
+  }
   adsPreviousTick = adsNextEv.tick;
   adsHaveNext  = true;
   adsEventsRead++;
@@ -353,6 +359,7 @@ if ((adsNextEv.status & 0x80) == 0) {
 }
 
 bool openCurrentAdsSongFile() {
+  if (songBpm < 20 || songBpm > 300) return false;
   playFile = SD.open(currentFilePath);
   if (!playFile) return false;
   playFileOpen = true;
@@ -403,7 +410,7 @@ bool openCurrentAdsSongFile() {
   adsPreviousTick = 0;
   nextEventUs = micros();
 
-  if (!readNextAdsEvent()) {
+  if (!readNextAdsEvent(nextEventUs)) {
     endOfTrack = true;
     playFile.close();
     playFileOpen = false;
@@ -426,9 +433,15 @@ void changeSongBpm(int8_t delta) {
     scaleBpm32(songNativeQuarterUs, songReferenceBpm, (uint16_t)newBpm);
   usPerTick = usPerQuarter / (uint32_t)songPPQ;
   if (!usPerTick) usPerTick = 1;
-  int32_t remaining = (int32_t)(nextEventUs - now);
-  if ((currentSongIsADS ? adsHaveNext : haveNextEvent) && remaining > 0 && oldTick) {
-    nextEventUs = now + scaleBpm32((uint32_t)remaining, (uint16_t)oldBpm, (uint16_t)newBpm);
+  if ((currentSongIsADS ? adsHaveNext : haveNextEvent) &&
+      !deadlineReached(now, nextEventUs) && oldTick) {
+    uint32_t scaled;
+    if (!scaleBpm32Checked(nextEventUs - now, (uint16_t)oldBpm, (uint16_t)newBpm, scaled)) {
+      songTimingError = true;
+      handleEndOfTrackEvent();
+      return;
+    }
+    nextEventUs = now + scaled;
   }
   updateBeatTimingFromBpm();
 }
@@ -442,14 +455,14 @@ void serviceAdsPlayback() {
   uint32_t nowUs = micros();
 
   if (!adsHaveNext) {
-    if (!readNextAdsEvent()) {
+    if (!readNextAdsEvent(nowUs)) {
       endOfTrack = true;
       handleEndOfTrackEvent();
       return;
     }
   }
 
-  if ((int32_t)(nowUs - nextEventUs) < 0) return;
+  if (!deadlineReached(nowUs, nextEventUs)) return;
 
   emitChannelMessage(adsNextEv.status, adsNextEv.d1, adsNextEv.d2);
 
@@ -518,6 +531,7 @@ void advanceAutoPatternPreview() {
 }
 
 void startSongPlayback() {
+  songTimingError = false;
   if (!sdOK || songBpm < 20 || songBpm > 300) return;
   if (!buildCurrentSongFilePath(currentFilePath, sizeof(currentFilePath))) return;
   if (currentSongIsADS) {
@@ -548,6 +562,13 @@ void startSongPlayback() {
   playSource = PLAY_SRC_SONG;
   // SONG의 playState 변경은 startBeatEngine()에서 담당
   startBeatEngine();
+}
+
+void resumeSongPlayback() {
+  uint32_t pausedSpan = micros() - songPauseStartUs;
+  nextEventUs += pausedSpan;
+  if (multiSongBurstGuard) multiSongStartUs += pausedSpan;
+  playState = PLAYSTATE_PLAYING;
 }
 
 void stopAllPlaybackAndReset(bool toIdle) {
@@ -618,7 +639,7 @@ void servicePatternPlayback() {
     uint32_t evUs = patLoopStartUs
                   + (uint32_t)patEvents[patEventIndex].tick * usPerTick;
 
-    if (nowUs < evUs) break;
+    if (!deadlineReached(nowUs, evUs)) break;
 
 
     uint8_t st   = patEvents[patEventIndex].status;
@@ -644,10 +665,11 @@ void serviceSongPlayback() {
   // MULTI warm-up: avoid "catch-up" bursts at the very beginning.
   // If SD latency (or any other blocking work) made nextEventUs lag far behind,
   // clamping the backlog once keeps early notes from being emitted too quickly.
-  if (multiSongBurstGuard) {
+  if (multiSongBurstGuard && deadlineReached(nowUs, multiSongStartUs)) {
     uint32_t elapsed = nowUs - multiSongStartUs;
-    if (elapsed < 450000UL) { // first 300ms only
-      if (nowUs > (nextEventUs + 50000UL)) { // backlog > 50ms
+    if (elapsed < 450000UL) { // first 450ms after the start delay
+      if (deadlineReached(nowUs, nextEventUs) &&
+          (uint32_t)(nowUs - nextEventUs) > 50000UL) { // backlog > 50ms
         nextEventUs = nowUs;
         // Keep haveNextEvent: if a delta was consumed, the event is still pending.
       }
@@ -662,12 +684,15 @@ void serviceSongPlayback() {
       handleEndOfTrackEvent();
       return;
     }
-    uint32_t deltaUs = deltaTicks * usPerTick;
-    nextEventUs += deltaUs;
+    if (!advanceTickDeadline(nextEventUs, nowUs, deltaTicks, usPerTick)) {
+      songTimingError = true;
+      handleEndOfTrackEvent();
+      return;
+    }
     haveNextEvent = true;
   }
 
-  if (nowUs < nextEventUs) return;
+  if (!deadlineReached(nowUs, nextEventUs)) return;
 
   MidiSongEvent ev;
   if (!readMidiEvent(playFile, midiTrackRemaining, runningStatus, ev)) {

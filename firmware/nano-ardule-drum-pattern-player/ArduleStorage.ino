@@ -347,6 +347,7 @@ void loadSongsFromFolder(const char *path, SongInfo *arr, uint8_t &count) {
           count++;
         } else {
           songListFullUntilMs = millis() + 2000;
+          songListFullActive = true;
         }
       }
     }
@@ -681,6 +682,7 @@ bool loadCurrentPatternIntoMemory() {
 
 
 bool openCurrentMidiSongFile() {
+  if (songBpm < 20 || songBpm > 300) return false;
   if (playFileOpen) {
     playFile.close();
     playFileOpen = false;

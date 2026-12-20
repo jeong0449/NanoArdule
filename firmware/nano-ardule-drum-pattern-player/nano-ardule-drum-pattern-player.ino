@@ -11,7 +11,7 @@
   - Preview All (no preload, single pattern buffer)
 */
 
-#define FIRMWARE_VERSION "2.5a"
+#define FIRMWARE_VERSION "2.5c"
 
 #include <string.h>
 #include "ArduleCompact.h"
@@ -31,6 +31,8 @@
 // Engine helpers are implemented in other .ino units; forward-declare to
 // avoid Arduino concatenation ordering issues.
 void stopAllPlaybackAndReset(bool toIdle);
+void handleEndOfTrackEvent();
+void resumeSongPlayback();
 
 // SONG UI preview: read BPM from selected .MID/.ADS
 bool readSongBpmFromPath(const char *path, bool isAds, uint16_t &bpmOut);
@@ -63,6 +65,7 @@ struct LongPressState;
 #define MIDI_SERIAL Serial1
 
 uint32_t txLedOffAtMs = 0;
+bool txLedActive = false;
 
 //////////////////// LCD ////////////////////
 hd44780_I2Cexp lcd;
@@ -176,6 +179,7 @@ const uint16_t PATTERN_PPQ = 480;  // Fixed engine grid for ADP and INTERNAL.
 uint16_t songPPQ        = 480;    // MIDI/ADS file division, SONG only.
 uint32_t midiTrackRemaining = 0;
 bool songMidiUnsupported = false;
+bool songTimingError = false;
 
 struct MidiSongEvent {
   uint8_t status, d1, d2;
@@ -236,6 +240,7 @@ uint32_t  beatIntervalMs   = 500;
 int8_t    beatLedPin       = -1;
 uint32_t  beatLedOffAtMs   = 0;
 uint32_t  metroAccentOffAtMs = 0;
+bool metroAccentActive = false;
 
 // 패턴(Preview / Single) 일시정지용
 uint32_t patternPauseStartUs = 0;
@@ -438,6 +443,7 @@ uint8_t songCount = 0;
 
 // SONG list overflow indicator (shown in SONG file list screen)
 uint32_t songListFullUntilMs = 0;
+bool songListFullActive = false;
 
 // Current song type (set by buildCurrentSongFilePath)
 bool currentSongIsADS = false;
@@ -464,6 +470,7 @@ void updateSongPreviewBpm() {
   // Clear previous value to avoid showing stale BPM when file open/sniff fails.
   songBpm = 0;
   songMidiUnsupported = false;
+  songTimingError = false;
   songReferenceBpm = 120;
 
   char path[64];
@@ -512,6 +519,7 @@ volatile int16_t g_encDelta = 0;
 
 // 버튼 피드백 LED
 uint32_t btnLedOffAt = 0;
+bool btnLedActive = false;
 const uint16_t BTN_LED_MS = 40;
 
 // One-time SD/INDEX prewarm trigger.
@@ -596,6 +604,27 @@ void setup() {
 }
 
 //////////////////// Loop ////////////////////
+void serviceUiTimeouts(uint32_t nowMs) {
+  if(btnLedActive && deadlineReached(nowMs, btnLedOffAt)) {
+    digitalWrite(LED_A0, LOW);
+    btnLedActive = false;
+  }
+
+  if(txLedActive && deadlineReached(nowMs, txLedOffAtMs)) {
+    digitalWrite(LED_TX, LOW);
+    txLedActive = false;
+  }
+
+  if(metroAccentActive && deadlineReached(nowMs, metroAccentOffAtMs)) {
+    digitalWrite(LED_A0, LOW);
+    metroAccentActive = false;
+  }
+
+  if (songListFullActive && deadlineReached(nowMs, songListFullUntilMs)) {
+    songListFullActive = false;
+  }
+}
+
 void loop() {
   int16_t delta = 0;
   noInterrupts();
@@ -615,20 +644,7 @@ bool bpmDnClick    = readButtonClick(BTN_BPM_DN,  latchBpmDn);
 bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, nowMs, LONG_PRESS_MS);
 
 
-  if(btnLedOffAt && nowMs >= btnLedOffAt) {
-    digitalWrite(LED_A0, LOW);
-    btnLedOffAt = 0;
-  }
-
-  if(txLedOffAtMs && nowMs >= txLedOffAtMs) {
-    digitalWrite(LED_TX, LOW);
-    txLedOffAtMs = 0;
-  }
-
-  if(metroAccentOffAtMs && nowMs >= metroAccentOffAtMs) {
-    digitalWrite(LED_A0, LOW);
-    metroAccentOffAtMs = 0;
-  }
+  serviceUiTimeouts(nowMs);
 
   serviceBeatEngine();
   servicePatternPlayback();
@@ -640,7 +656,8 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
   // NOTE: Encoder click is handled separately; long-press should NOT require release.
   bool encDownNow = (digitalRead(ENC_BTN_PIN) == LOW);
   if (encDownNow) {
-    if (encDownMs == 0) {
+    if (!lpEnc.wasDown) {
+      lpEnc.wasDown = true;
       encDownMs = nowMs;
       encLongFired = false;
     } else if (!encLongFired && (nowMs - encDownMs) >= LONG_PRESS_MS) {
@@ -648,7 +665,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       encLongFired = true;
     }
   } else {
-    encDownMs = 0;
+    lpEnc.wasDown = false;
     encLongFired = false;
   }
   bool metroLong    = checkLongPressState(BTN_METRO,     lpMetro, nowMs);
@@ -859,7 +876,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
             settingsMetroFocus = 0;
             metroTestRunning  = true;
             metroTestIsAccent = false;
-            metroTestNextMs   = 0;
+            metroTestNextMs   = millis();
             showSettingsMetronomeSoundScreen();
           }
         }
@@ -890,7 +907,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
         }
       } else if(settingsUiMode == SETTINGS_UI_EDIT_METRO_SOUND) {
         uint32_t nowMs2 = millis();
-        if(metroTestRunning && nowMs2 >= metroTestNextMs) {
+        if(metroTestRunning && deadlineReached(nowMs2, metroTestNextMs)) {
           uint8_t note = metroTestIsAccent ? metroAccentNote : metroBeatNote;
           sendMidiMessage3(0x99, note, 110);
           uint32_t intervalMs = (uint32_t)(60000UL / METRO_TEST_BPM);
@@ -912,7 +929,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
           }
           metroTestRunning  = true;
           metroTestIsAccent = (settingsMetroFocus == 1);
-          metroTestNextMs   = 0;
+          metroTestNextMs   = millis();
           showSettingsMetronomeSoundScreen();
         }
         if(encClick) {
@@ -920,7 +937,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
           settingsMetroFocus = (settingsMetroFocus == 0) ? 1 : 0;
           metroTestIsAccent  = (settingsMetroFocus == 1);
           metroTestRunning   = true;
-          metroTestNextMs    = 0;
+          metroTestNextMs    = millis();
           showSettingsMetronomeSoundScreen();
         }
         if(stopClick) {
@@ -1176,7 +1193,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       if(encClick) {
         indicateButtonFeedback();
         // Load only the selected folder into the shared song list.
-        songListFullUntilMs = 0;
+        songListFullActive = false;
         loadSongsFromFolder(songsRootCursor == 0 ? "/SONGS/DRUM" : "/SONGS/MULTI",
                             songList, songCount);
         uiMode = UIMODE_SONGS_FILELIST;
@@ -1294,10 +1311,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
           songPauseStartUs = micros();
           playState        = PLAYSTATE_PAUSED;
         } else if (playState == PLAYSTATE_PAUSED) {
-          uint32_t nowUs       = micros();
-          uint32_t pausedSpan  = nowUs - songPauseStartUs;
-          nextEventUs += pausedSpan;
-          playState    = PLAYSTATE_PLAYING;
+          resumeSongPlayback();
         }
         showSongPlayScreen();
       }
