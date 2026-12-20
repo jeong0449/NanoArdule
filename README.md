@@ -1,357 +1,201 @@
 # Nano Ardule — Arduino Nano-based MIDI/Drum Player
 
-> **🚧 Repository Refactoring and Firmware Development in Progress (Since August 2026)**
->
-> Nano Ardule is being reorganized as a **firmware-centered embedded playback project**.
-> Pattern creation, analysis, editing, arrangement/chain authoring, validation, and PC/Web playback
-> are moving to the broader [**Ardule**](https://github.com/jeong0449/Ardule) project and its related tools.
->
-> Development of the next-generation **Nano Ardule Drum Player** firmware is now underway,
-> introducing support for [**ADP v2.3**](https://github.com/jeong0449/Ardule/tree/main/specs)
-> while retaining Standard MIDI File (SMF) playback capabilities.
->
-> The legacy ADP v2.2-based workflow is being superseded by the ADP v2.3-based workflow
-> developed within the Ardule project.
-> Ardule will serve as the primary platform for drum pattern format development,
-> conversion, and associated tooling, while Nano Ardule will focus on embedded playback
-> of MIDI files and drum patterns.
->
-> During this transition, legacy firmware, utilities, documents, configuration files, and test materials associated with ADP v2.2(a) are being moved to [`unsupported/`](./unsupported/) for historical reference rather than deleted. These materials will no longer be actively maintained.
->
-> **This README itself is transitional.** Once the firmware migration, repository reorganization, and documentation refresh are complete, this version will also be archived under `unsupported/` and replaced by a concise firmware-focused README.
+**Current drum player firmware: v2.6 (ADx v2.2)** · December 20, 2026
 
-**Nano Ardule** is an Arduino Nano-based MIDI and drum playback project focused on small,
-self-contained embedded firmware.
+**Nano Ardule** is an Arduino Nano-based project focused on self-contained embedded
+MIDI and drum pattern playback.
 
-The repository now concentrates on two principal firmware variants:
-
-- **Nano Ardule MIDI/Drum Player** — embedded playback firmware targeting the
-  **Arduino Nano Every**, supporting Standard MIDI File (SMF) playback
-  and compact drum pattern playback using ADP v2.3.
-- **Nano Ardule MIDI Controller** — the MIDI controller/player firmware for the
-  **classic Arduino Nano**, providing real-time MIDI control and playback-oriented functions.
-
-The two firmwares share the Nano Ardule hardware lineage but serve different purposes and
-target different Arduino Nano platforms.
-
-Nano Ardule no longer aims to contain the complete drum-pattern authoring and analysis environment. Pattern generation, MIDI analysis, pattern editing, chain/arrangement authoring, validation, and PC/Web playback are now responsibilities of **[Ardule](https://github.com/jeong0449/Ardule)** and its associated studio/toolkit environment.
-
-Nano Ardule therefore occupies a deliberately narrower role:
+The repository concentrates on firmware and hardware documentation. Pattern
+authoring, MIDI analysis, conversion, editing, arrangement, validation, and
+PC/Web playback are developed in the companion
+[**Ardule**](https://github.com/jeong0449/Ardule) project.
 
 **Ardule prepares and manages musical data; Nano Ardule plays it on embedded hardware.**
 
----
-
-# 🌐 Ecosystem Overview
-
-## 1. The Hardware: Nano Ardule
-
-The hardware is assembled on a perfboard, where an Arduino Nano and other components are hand-wired and securely mounted.
-
-The drum pattern player requires higher performance and therefore uses an **Arduino Nano Every**, while the MIDI controller firmware is intended for the classic **Arduino Nano**.  
-Depending on the intended use, the Arduino board can be swapped via a socket.
-
-For detailed hardware documentation, including schematics and implementation notes, see  
-[`hardware.md`](./docs/hardware.md).
-
-
-## 2. Nano Ardule Drum Pattern Player (Firmware)
-
-## Firmware Scope
-
-This repository primarily focuses on the **Nano Ardule Drum Pattern Player firmware**, which serves as the reference implementation of the Ardule pattern system. The firmware was originally designed around an ADT/ADP-based drum pattern playback engine, and has since been extended to support song-level playback through compiled ADS (Ardule Data Stream), as well as direct playback of Standard MIDI Files (Type 0), all implemented without relying on external MIDI playback libraries.
-
-Another firmware variant, the **Nano Ardule MIDI Controller**, is also publicly available within this repository. This variant focuses on real-time MIDI control features such as program change, layering, and splitting, and includes experimental support for direct playback of Standard MIDI Files (Type 0), as demonstrated in a separate video (https://www.youtube.com/watch?v=ZyeiwCxAJcU). While it shares the same codebase, it is distinct in scope from the Drum Pattern Player firmware and is not intended as the primary reference implementation of the Ardule pattern system.
-
-Each firmware variant is designed for a different Arduino Nano platform: the Drum Pattern Player firmware targets newer Arduino Nano variants with expanded memory, while the MIDI Controller firmware is intended for classic Arduino Nano–class boards. Although they share parts of the codebase and coexist within the same repository, the two firmwares differ in scope, hardware assumptions, and intended use.
-
-### Companion Firmware
-
-- **Ardule USB MIDI Host**  
-  A side project, [`Ardule USB MIDI Host`](./firmware/ardule_usb_midi_host) that provides reliable USB MIDI ingress for Nano Ardule, implemented on Arduino UNO + USB Host Shield (MAX3421E).
-
----
-
-## 3. Ardule Pattern Studio — APS (Archived)
-
-**Ardule Pattern Studio (APS)** is a lightweight, terminal-based PC application and toolchain for drum pattern authoring, validation, and playback.  
-Originally developed to support Nano Ardule firmware by providing pattern data and verification tools, APS has evolved into a standalone application that can be used independently of the hardware.
-
-Core features include:
-
-- **ADT text-based pattern editor**
-- **ADT ↔ ADP conversion tools**
-- **ARR chain editor and ADS stream compiler**
-- **Pattern preview, visualization, and timing validation**
-- **curses-based step sequencer with real-time playback**
-- **Pattern indexing and structural analysis**
-- **Optional MIDI output and debugging utilities**  
-  (APS can operate fully without MIDI hardware)
-
----
-
-## 4. Pattern Formats
-
-| Format | Purpose | Details |
-|--------|---------|---------|
-| **ADT** | Editable 2-bar text pattern | Human-readable velocity symbols |
-| **ADP** | Binary runtime pattern | Compact, fast parsing |
-| **ARR** | Chain description | Sections, repeats, transitions |
-| **ADS** | Performance stream | Compiled chain + metadata |
-
-> **Note on terminology**
->
-> Historically, the “D” in **ADT / ADP / ADS** originated from *drum pattern*
-> usage, as the Ardule project initially focused on percussion workflows.
->
-> In the current specification and documentation, **“D” is defined as
-> “Data”** to reflect the instrument-agnostic nature of the formats and the
-> MetaTime principle, where all musical intent is fully resolved before
-> playback.
-
----
-
-## 5. ADC Toolchain (adc- prefix) — MIDI → ADT Converters  (archived)
-Located in: `tools/`
-
-The ADC Toolchain converts external MIDI drum patterns into **ADT v2.2/v2.2a** format.
-
-### Tools
-
-| Script | Description |
-|--------|-------------|
-| [`adc-midtool.py`](./tools/adc-midtool.py) | Unified MIDI manager for batch processing all .MID files in a directory (scan, 8.3 rename, Type-1→0, INDEX.TXT, GM drum check, CSV/JSON). |
-| [`adc-mid2report.py`](./tools/adc-mid2report.py) | Integrated MIDI report tool with triplet-aware subdivision analysis and ADT conversion hints. |
-| [`adc-split-drum-2bar-save.py`](./tools/adc-split-drum-2bar-save.py) | CH10-only 2-bar MIDI slicer that saves <GEN>_Pnnn patterns, with optional grid PNG and A4 PDF export. |
-| [`adc-drum-sim-matrix.py`](./tools/adc-drum-sim-matrix.py) | Compute all-pairs similarity matrices (Hamming/Cosine) for 2-bar CH10 drum pattern MIDI files using a 12-slot × N-column binary grid. |
-| [`adc-mid2adt.py`](./tools/adc-mid2adt.py) | Convert 2-bar drum MIDI files to ADT v2.2a with auto grid detection and velocity symbols (. - X O). |
-| [`adc-adt2adp.py`](./tools/adc-adt2adp.py) | Convert ADT v2.2a drum patterns to ADP v2.2 binary cache (fast load), with canonical velocity symbols (. - X O). |
-| [`adc-mkindex.py`](./tools/adc-mkindex.py) | Scan ADP v2.2a pattern files and generate /SYSTEM/INDEX.TXT for Ardule/APS (genre, grid, length, CRC, size). |
-| [`adc-arrtool.py`](./tools/adc-arrtool.py) | Process ARR files to expand pattern chains, resolve bar structure, and generate song-level data for ADS compilation and playback. |
-
-
-### Example Workflow
-
-```
-python .\tools\adc-midtool.py
-python .\tools\adc-mid2report.py .\INPUT.MID
-python .\tools\adc-split-drum-2bar-save.py .\6AFROCUB.MID --genre LAT --export-grid --grid-pdf --start 31
-python .\tools\adc-split-drum-2bar-save.py --print-genre-only .\6AFROCUB.MID
-python .\tools\adc-mid2adt.py --in-dir MID --out-dir ADT
-python .\tools\adc-adt2adp.py --in-dir ADT --out-dir ADP
-python .\tools\adc-mkindex.py --patterns .\ADP --out ..\SD\SYSTEM
-python .\tools\adc-arrtool.py --format both .\patterns\SONG_001.ARR --countin 4
-```
-
----
-
-## 6. Current Development
-
-The Ardule ecosystem is currently undergoing a major evolution driven by the analysis of real-world MIDI drum performances.
-
-While the original Nano Ardule firmware introduced a lightweight 12-slot drum representation optimized for Arduino-class hardware, large-scale analysis of commercially available MIDI drum patterns has revealed that this simplified model does not always represent General MIDI percussion accurately.
-
-In particular, some tom assignments and auxiliary percussion instruments were grouped too aggressively, making certain patterns difficult to reproduce faithfully. This limitation was not obvious during the original firmware development, but became apparent only after thousands of real drum events were examined.
-
-Rather than replacing the existing ADT/ADP formats, the current ADC Toolchain introduces an analysis-first workflow:
-
-1. Analyze the original MIDI performance without information loss.
-2. Detect time signatures, subdivisions, pattern boundaries, drum slots, and expressive ornaments.
-3. Store the analysis as an intermediate report.
-4. Generate ADT/ADP files and other archive assets from the validated analysis.
-
-This architecture preserves complete backward compatibility with existing Nano Ardule firmware while allowing the pattern archive to evolve independently of historical hardware constraints.
-
-The long-term goal is to build a curated, high-quality drum pattern archive that serves Nano Ardule, APS, Fluid Ardule, and future members of the Ardule ecosystem.
-
-> **Historical note**
->
-> The original fixed 12-slot layout was an engineering trade-off made for small AVR microcontrollers with extremely limited RAM and flash memory. It successfully achieved its original goal of compact embedded playback. The current work is not intended to replace that design, but to complement it with a richer analysis pipeline based on extensive MIDI corpus validation.
-
----
-
-# 🥁 Pattern Library
-
-Includes (or supports) 2-bar patterns across genres:
-
-- Rock, Funk, Jazz, Blues, Ballad, Pop  
-- GM-compatible mapping  
-- Velocity-aware notation  
-
----
-
-## Common Execution Environment (APS & ADC)
-
-The following execution environment is shared by **Ardule Pattern Studio (APS)** and the **ADC Toolchain**.  
-This configuration is recommended for reliable operation across pattern editing, conversion, analysis, and playback.
-
-### Python
-
-- **Python 3.11.6**  
-  Installed from **https://www.python.org**  
-  > Microsoft Store Python distributions are not recommended due to known issues with terminal handling
-  > (`curses`) and MIDI backends.
-
-### Required Python Libraries
-
-- `mido`
-- `python-rtmidi`
-- `windows-curses` (Windows only)
-
-These libraries are required by both APS and ADC tools for MIDI handling, terminal-based UI,
-and consistent runtime behavior.
-
-### External Tools
-
-- **Ghostscript**  
-  Required by ADC tools that generate **PDF outputs** (e.g. drum grid visualization and A4 pattern sheets).
-
-  Ghostscript must be available in the system `PATH`.
-
-### Platform
-
-- Windows 10 / Windows 11
-- Command Prompt, PowerShell, or Windows Terminal
-
-> APS and ADC tools can be used without MIDI hardware for editing, conversion, visualization, and analysis.  
-> MIDI output is only required when using real-time playback or preview features.
-
----
-
-# 🏗 Repository Structure
-
-```
-/firmware/      # Arduino firmware
-/APS/           # Ardule Pattern Studio (python scripts)
-/specs/         # Format specifications
-/patterns/      # Pattern datasets
-/tools/         # ADC toolchain (adc- python scripts)
-/docs/          # Manuals and related documents
-/images/        # Diagrams, screenshots
-```
-
----
-
-# 🚀 Getting Started
-
-```
+## Firmware
+
+| Firmware | Target board | Purpose |
+|---|---|---|
+| **[Nano Ardule Drum Pattern Player](./firmware/nano-ardule-drum-pattern-player/)** | Arduino Nano Every (ATmega4809) | ADP drum patterns, ADS performance streams, Standard MIDI Files (SMF Type 0), and metronome |
+| **Nano Ardule MIDI Controller** | Classic Arduino Nano | Real-time MIDI control, program changes, layering, and splitting; experimental SMF Type 0 playback |
+| **[Ardule USB MIDI Host](./firmware/ardule_usb_midi_host/)** | Arduino UNO + USB Host Shield (MAX3421E) | USB MIDI ingress for Nano Ardule |
+
+The Drum Pattern Player and MIDI Controller share the Nano Ardule hardware
+lineage but have different purposes and board requirements.
+
+## Nano Ardule Drum Pattern Player v2.6
+
+Version 2.6 consolidates the v2.5 development series, including seven stages
+of functional improvements, stability work, and code cleanup. It establishes
+the ADx v2.2 baseline for the next generation of firmware.
+
+### Features
+
+- **PATTERNS:** SD-based ADP v2.2 playback, genre browsing and sorting,
+  single-pattern looping (SGL), sequential two-loop playback (ALL),
+  tempo control, and immediate pattern switching.
+- **SONGS:** Standard MIDI File Type 0 and ADS v0.1 playback, organized into
+  DRUM and MULTI folders, with tempo control and pause/resume.
+- **INTERNAL:** 42 built-in drum patterns stored in compressed form in Flash
+  memory, available even without an SD card.
+- **METRONOME:** Independent tempo, time signature, and accent settings;
+  immediate playback on entry and return to the previous screen on STOP.
+- **SETTINGS:** MIDI sound module selection (SAM9703 or SC-8820) and
+  configurable metronome sounds, with EEPROM-backed settings.
+- **SD RETRY:** Bounded initialization retries and manual SD recovery without
+  preventing access to SD-independent functions.
+
+The firmware implements its own playback and timing engines without an
+external MIDI playback library.
+
+### Improvements in v2.6
+
+- Compact firmware and shared working buffers.
+- Corrected end-of-track handling, including compatibility with the
+  intermediate EOT events in the ONESTOP.MID regression case.
+- Independent tempo state for PATTERNS/INTERNAL, SONGS, and METRONOME.
+- Improved pause/resume, playback termination, and mode transitions.
+- Checked timing arithmetic, timer rollover handling, and explicit rejection
+  of unsupported or malformed pattern files.
+- Improved button gestures, menu return behavior, INDEX.TXT parsing,
+  and SD access efficiency.
+
+All 21 tracked issues have received code changes or specification clarification.
+Host regression tests passed on the v2.6 source; the v2.5g build also passed
+compilation and user checks of the targeted functions. Complete board-level
+regression testing remains separate from issue resolution.
+
+### Memory footprint
+
+Latest measured Arduino Nano Every build: **v2.5g**, the immediate
+predecessor of v2.6.
+
+| Memory | Used | Capacity | Remaining |
+|---|---:|---:|---:|
+| Flash | 47,897 B (97.4%) | 49,152 B | 1,255 B |
+| Global SRAM | 3,755 B (61.1%) | 6,144 B | 2,389 B |
+
+The v2.6 promotion changes only the version string in the firmware source.
+A fresh v2.6 board compilation is needed to confirm its exact memory usage.
+The remaining SRAM figure does not measure peak runtime memory use.
+
+## Hardware
+
+Nano Ardule is built on a hand-wired perfboard using a socketed Arduino Nano
+form-factor board, MIDI output, an SD card interface, an I²C LCD, buttons,
+a rotary encoder, and status LEDs.
+
+See [Hardware documentation](./docs/hardware.md) for the original
+schematics and implementation notes. The
+[wiring diagram](./firmware/nano-ardule-drum-pattern-player/NanoArdule_Wiring.png)
+is also included with the v2.6 user manual.
+
+## Getting started
+
+Clone the repository:
+
+```sh
 git clone https://github.com/jeong0449/NanoArdule.git
 cd NanoArdule
 ```
 
----
+### Upload the Drum Pattern Player
 
-# 🎵 Using Nano Ardule Player
+1. Install the Arduino IDE and the Arduino megaAVR Boards package.
+2. Install the Arduino SD and hd44780 libraries if not already available.
+3. Open [nano-ardule-drum-pattern-player.ino](./firmware/nano-ardule-drum-pattern-player/nano-ardule-drum-pattern-player.ino)
+   from its sketch directory, keeping the accompanying source files together.
+4. Select **Arduino Nano Every**, choose the correct port, and compile/upload.
+5. Confirm that the LCD displays `NanoArdule v2.6` at startup.
 
-### Upload Firmware
-1. Install Arduino IDE  
-2. Open `/firmware/`  
-3. Select Nano / Nano Every  
-4. Upload  
+The classic Nano is the target of the MIDI Controller, not the v2.6
+Drum Pattern Player.
 
-### SD Layout
+### SD card layout
 
+```text
+microSD/
+├── PATTERNS/
+│   ├── INDEX.TXT
+│   └── RCK_P001.ADP
+├── SYSTEM/
+│   └── INDEX.TXT       (optional legacy fallback)
+└── SONGS/
+    ├── DRUM/
+    │   └── SONG0001.MID
+    └── MULTI/
+        └── SONG0002.ADS
 ```
-/patterns/
-    RCK_P001.ADP
-/index.txt
+
+The player looks for INDEX.TXT in PATTERNS first and SYSTEM second.
+ADP files reside in PATTERNS. Use 8.3 filenames for the SD card.
+Each SONGS folder supports up to 48 recognized files.
+Do not remove or insert the SD card while the device is powered on.
+
+INTERNAL and METRONOME are available without an SD card. For detailed
+controls, format restrictions, and troubleshooting, consult the user manual.
+
+## Documentation and tests
+
+| Document | Description |
+|---|---|
+| [User manual v0.3 (Korean, HTML)](./firmware/nano-ardule-drum-pattern-player/NanoArdule_v2.6_UserManual_KR_v0.3.html) | Operating instructions and an interactive hardware test checklist; open the downloaded HTML in a browser |
+| [User manual v0.3 (Korean, Markdown)](./firmware/nano-ardule-drum-pattern-player/NanoArdule_v2.6_UserManual_KR_v0.3.md) | GitHub-readable operating instructions |
+| [Known Issues and Improvements (Korean)](./firmware/nano-ardule-drum-pattern-player/Nano_Ardule_v2.6_Known_Issues_KO.md) | Issue history, verification results, and remaining tests |
+| [Firmware Structure Map](./firmware/nano-ardule-drum-pattern-player/Ardule_Player_Structure_Map.md) | Architecture and source module responsibilities |
+| [Memory Optimization Report](./firmware/nano-ardule-drum-pattern-player/Nano_Ardule_v2.6_Optimization_Report.md) | Optimization history and memory measurements |
+| [Host tests](./firmware/nano-ardule-drum-pattern-player/tests/) | Python-driven C++ regression tests (Python 3 and g++ required) |
+
+Run the host tests from the Drum Pattern Player sketch directory:
+
+```sh
+python tests/stage3_host_test.py
+python tests/stage4_host_test.py
+python tests/stage5_host_test.py
+python tests/stage6_host_test.py
+python tests/stage7_host_test.py
+python tests/eot_host_test.py
 ```
 
----
+The EOT test also accepts an optional path to a MIDI sample such as
+ONESTOP.MID, which is not included in the firmware package.
+Host tests use simulated hardware interfaces and do not replace compilation
+or physical testing on an Arduino Nano Every.
 
-# 🧰 Running APS
+## Data formats and development roadmap
 
-```
-pip install -r APS/requirements.txt
-python APS/aps_main.py
-```
-A provisional APS manual written in Korean is available at:
-https://genoglobe.com/dokuwiki/nano_ardule_midi_controller/aps_manual
+| Format | Role | v2.6 firmware |
+|---|---|---|
+| ADT | Human-readable pattern definition | Authoring/conversion in Ardule |
+| ADP | Compact binary runtime pattern | **v2.2** playback |
+| ARR | Human-readable arrangement or chain | Authoring/compilation in Ardule |
+| ADS | Compiled performance stream | **v0.1** playback |
+| SMF | Standard MIDI File | **Type 0**, single track, PPQN-based timing |
 
----
+The letter **D** in the Ardule data formats now stands for *Data*, reflecting
+their broader, instrument-agnostic purpose and the MetaTime principle.
 
-# 📜 Format Summary
+**Next development milestone: ADx v2.3.** Format evolution and associated
+tools are developed in the [Ardule specifications](https://github.com/jeong0449/Ardule/tree/main/specs).
+The next Nano Ardule firmware will adopt the new format while retaining
+SMF playback. v2.6 does **not** implement ADP v2.3.
 
-- **ADT:** Editable text grid  
-- **ADP:** Binary packed  
-- **ADS:** Compiled stream  
-- **ARR:** Human-readable chain  
+## Historical materials
 
----
+The earlier Ardule Pattern Studio (APS) and ADC MIDI-to-ADT/ADP toolchain
+formed the original pattern creation and analysis environment. Their
+responsibilities have moved to the Ardule project. Legacy materials are
+being retained under [unsupported/](./unsupported/) for historical reference
+rather than deleted; they are no longer actively maintained here.
 
-# 🧪 Patternology Principles
+The original ADP v2.2 workflow and the fixed two-bar, 12-slot pattern
+representation reflect the design constraints of the original AVR hardware.
+The v2.6 player retains that format for its embedded playback baseline;
+this does not imply that the newer Ardule data formats have the same limits.
 
-- Lightweight (fits in 2 KB RAM)  
-- Transparent, readable formats  
-- Deterministic playback (ADS)  
-- Modular APS ↔ firmware separation  
-- Inspired by vintage drum machines  
+## Contributing and license
 
----
-
-# 🤝 Contributing
-
-PRs and Issues welcome.
-
----
-
-# 📜 License
+Bug reports, suggestions, and pull requests are welcome through GitHub Issues
+and Pull Requests.
 
 MIT License.
-
----
-
-# 📬 Contact
-
-Use GitHub Issues for questions and suggestions.
----
-
-## ⚠ Important Notices
-
-### Windows 11 Preview Update Compatibility
-
-⚠️ **Windows 11 Preview Update Compatibility Notice (KB5077241)**
-
-If you are running APS (Ardule Pattern Studio) on Windows 11 and experience a **completely blank screen** in the terminal (PowerShell / CMD / Windows Terminal), this may be caused by the Windows 11 Preview Update:
-
-**KB5077241 (Build 26200.7922, Feb 2026 Preview Update)**
-
-After installing this update, the curses-based TUI may initialize successfully but fail to render any visible output, even though the program continues running normally (no exceptions or crashes).
-
-### Symptoms
-- No visible UI (blank screen)
-- No error messages
-- Boot trace indicates normal startup
-- CPU usage remains normal
-
-### Resolution
-Uninstall the preview update:
-
-1. Settings → Windows Update → Update history  
-2. Uninstall updates  
-3. Remove **KB5077241**  
-4. Reboot
-
-After uninstalling the update, APS returns to normal behavior.
-
-This issue appears to be related to changes in Windows console rendering or terminal handling introduced in the preview build.
-
-We recommend avoiding optional/preview Windows updates when running curses-based terminal applications until compatibility is confirmed.
-This behavior is not caused by APS logic errors, but by changes in Windows console rendering affecting `windows-curses` / PDCurses.
-
----
-
-## 📚 Documentation
-
-Detailed documentation is organized by topic under the `docs/` directory.
-
-- [Project overview](./docs/overview.md)
-- [Architecture]
-- [Nano Ardule Drum Pattern Player firmware]
-- [Ardule Pattern Studio (APS) Keymap](./APS/APS_Keymap_2025-12-21.md)
-- [ADT v2.2a specification](./specs/ADT_v2.2a.md)
-- [ADP specification](./specs/ADP_specification.md)
-- [ADC toolchain manuals]
-- [Design Trade-offs in ADP: Fixed Steps and 2-Bar Patterns](./docs/ADP_design_tradeoffs.md)
-
-> Some documents are placeholders and will be expanded in future updates.

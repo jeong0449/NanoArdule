@@ -2,7 +2,7 @@
 
 **Last updated:** 2026-12-20
 
-**Firmware version:** v2.5f (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
+**Firmware version:** v2.6 (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent. The v2.6 release preparation retains the v2.5g playback code and changes only the firmware version string and documentation.
 
 >
 > Target board (per sketch header): **Arduino Nano Every (ATmega4809)**.  
@@ -22,7 +22,8 @@ nano-ardule-drum-pattern-player/
 ├─ ArduleInternal.ino                        # built-in/emergency pattern loader
 ├─ GMDrumNames.h                             # GM drum note -> 8-char name lookup
 ├─ ArduleCompact.h                           # bounded formatting and timing arithmetic
-└─ tests/                                    # stage3_host_test.py, stage4_host_test.py, stage5_host_test.py, eot_host_test.py, stage6_host_test.py
+├─ emergency_index.h / emergency_payload.h   # compressed built-in patterns in Flash
+└─ tests/                                    # stage3_host_test.py, stage4_host_test.py, stage5_host_test.py, eot_host_test.py, stage6_host_test.py, stage7_host_test.py
 ```
 
 ---
@@ -40,7 +41,7 @@ nano-ardule-drum-pattern-player/
   - `PlaySource`: `NONE / PATTERN / SONG`
 - **Two playback engines**
   - **Pattern engine**: absolute-time (tick-based) loop with a single active pattern buffer.
-  - **Song engine**: reads Type 0 MIDI events from a file and schedules them using `usPerTick`.
+  - **Song engine**: streams Type 0 MIDI (delta ticks) or ADS v0.1 (absolute ticks) from a file and schedules events using file-specific PPQN and song tempo.
   - **MIDI EOT compatibility (v2.5e)**: `inspectMidiTrackTail()` checks for a canonical EOT marker at the declared MTrk tail and restores the file position. `midiTrackHasFinalEot` permits intermediate EOT events only when that marker is found and track bytes remain. This is a tail-marker heuristic, not full-track validation. The scheduler retains its declared track-boundary and malformed-event protections; BPM preview uses the same compatibility rule.
 
 ### 2.2 Data flow (runtime)
@@ -145,7 +146,7 @@ Globals include:
 - Declares global state, structs, and configuration constants.
 - Implements EEPROM settings load/save helpers.
 - Owns `setup()` and `loop()`.
-- Acts as the orchestration layer that binds UI, Storage, and Engine without owning domain logic.
+- Owns the input dispatch, UI transitions, and orchestration that bind Storage, Engine, and rendering.
 
 **Notable functions**
 - `loadSettingsFromEeprom()`
@@ -189,17 +190,19 @@ Globals include:
 
 **Role**
 - Reads and parses SD-card files:
-  - Pattern index (`PATTERNS/INDEX.TXT`) into `PatternInfo[]`
+  - Pattern index (`/PATTERNS/INDEX.TXT`, fallback `/SYSTEM/INDEX.TXT`) into genre counts (`GenreInfo[]`), with on-demand file lookup and a two-entry name cache
   - ADP binary into the in-memory `PatternEvent[]` buffer
   - Type 0 single-track MIDI file open/read helpers for SONG mode; reject Type 1/2
   - ADS v0.1 open/read helpers for SONG mode (.ADS alongside .MID)
 
 **Notable functions (names as found)**
 - String/file helpers: `trimLineEnding()`, `stripFileExtension()`, `copyTrimmed()`
-- Index and lists: `loadPatternIndex()`, plus helpers for browsing
+- Index and lists: `loadPatternIndexFile()`, plus helpers for browsing
 - ADP parsing: functions include reading header/payload and producing events (e.g., `loadCurrentPatternIntoMemory()`)
 - Song files: `openCurrentMidiSongFile()`, `openCurrentAdsSongFile()`
-- SONG UI preview: BPM sniff helpers for .MID/.ADS (`readSongBpmFromPath()`); shared bounded MIDI event parser (`readMidiDelta()`, `readMidiEvent()`) for preview and playback
+- SONG UI preview: BPM sniff helpers for .MID/.ADS (`readSongBpmFromPath()`); shared bounded MIDI event parser (`readMidiDelta()`, `readMidiEvent()`) for preview and playback. Since v2.5g, tempo is read only when an actual SONG file is selected, not when opening its folder or refreshing the screen.
+- INDEX scans share `readPatternIndexLine()`, `skipPatternIndexHeader()`, and `nextPatternIndexRow()`; the 128-byte local buffer, existing parsing rules, and two-entry pattern-name cache are retained.
+- `loadSongsFromFolder()` retains the first 48 supported files and stops on the first additional supported file, after setting the full-list warning and closing open handles.
 
 **Important design point**
 - The firmware uses a **single active pattern buffer** (“Preview All (no preload, single pattern buffer)” per header comment).
@@ -216,8 +219,8 @@ Globals include:
 
 **Notable functions (names as found)**
 - LCD primitives: `lcdPrintLines()`
-- Screens: `showMetronomeScreen()`, `showSettingScreen()`, `showMainScreen()`, etc.
-- Pattern UI: `showPatternListScreen()`, `showPatternPlayScreen()`
+- Screens: `showMetronomeScreen()`, `showSettingsMenuScreen()`, `showSettingsModuleScreen()`, `showSettingsMetronomeSoundScreen()`, `showMainMenuScreen()`
+- Pattern UI: `showPatternListScreen()`, `showPatternPlayScreen()`; `rebuildGenreOrder()` excludes the already sorted suffix while retaining the stable ordering and tie rules.
 - Song UI: `showSongsRootScreen()`, `showSongsFileListScreen()`, `showSongPlayScreen()`
 - Module params: `getCurrentDrumKitInfo()`, `applyCurrentDrumKitToModule()`, `applyCurrentReverbToModule()`, `showParamMenuScreen()`
 
@@ -247,28 +250,28 @@ Globals include:
 
 ---
 
-## 5. “Harmony” Between ADP Pattern Mode and (Future) ADS Mode — Where to Plug In
+## 5. Relationship Between ADP, INTERNAL, MIDI and ADS
 
-Even if ADS does **not** reference ADP, the existing firmware architecture suggests a clean extension point:
+- ADP v2.2 patterns are decoded from SD into the single active event buffer; INTERNAL decodes compact Flash data into the same buffer. ADP uses a fixed two-bar loop; INTERNAL uses a one-bar loop. Both use fixed 480 PPQN, shared user pattern BPM, and common pattern playback services.
+- SONG supports Type 0 MIDI and ADS v0.1 in the existing `PLAY_SRC_SONG` path. ADS uses `serviceAdsPlayback()` and its own absolute-tick input; MIDI uses delta ticks. Both stream events from their selected file, use independent SONG BPM/file PPQN, and share MIDI output helpers.
+- METRONOME has independent BPM, meter and accent settings. It is started on entry; STOP restores the previous UI without resuming prior playback.
+- Reusing these services is preferable to creating another transport or adding a new source enum merely for ADS.
 
-- Keep **one Transport/Timebase** in Engine.
-- Add a new “Source” beside `PATTERN` and `SONG`, e.g. `PLAY_SRC_ADS`.
-- Implement `serviceAdsPlayback()` analogous to `servicePatternPlayback()` / `serviceSongPlayback()`.
-- Reuse **the same MIDI send helpers** (`sendMidiMessage*`, `sendMidiPanic`) and beat/metronome outputs.
-
-If the ADS time model differs from the current fixed `2-bar / 8-beat` assumptions, the most sensitive area is:
-- beat/metronome cycle calculation (`TOTAL_BEATS` etc.)
-- anything that assumes **always 2 bars** for visual/audio accents
+Future ADx v2.3 format changes should be developed separately against the v2.6 baseline. Revisit fixed pattern loop/timebase assumptions, decoder boundaries, buffer capacity and compatibility tests before changing the format. This release does not implement ADx v2.3.
 
 ---
 
 ## 6. Quick “Where is what?” Index
 
 - **Main state enums & global structs**: `nano-ardule-drum-pattern-player.ino`
-- **Pattern event buffer + tick scheduler**: `ArduleEngine.ino`
+- **Pattern event buffer + tick scheduler**: globals in the main sketch, scheduling in `ArduleEngine.ino`
 - **ADP decode / INDEX.TXT parsing / SD access**: `ArduleStorage.ino`
 - **UI screens and menu logic**: `ArduleUI.ino`
 - **Buttons/encoder**: `ArduleInput.ino`
 - **Built-in pattern loading**: `ArduleInternal.ino`
 - **Drum names**: `GMDrumNames.h`
 
+
+## 7. Current validation
+
+The v2.6 source differs from v2.5g only in `FIRMWARE_VERSION`. Existing stage3–7 and EOT host tests (including the ONESTOP.MID sample when supplied) passed again; stage7 also passed UBSan. The last reported Nano Every build was v2.5g: 47,897 B Flash and 3,755 B global SRAM. A new v2.6 board build and full hardware regression are pending. See the v2.6 Known Issues, Optimization Report, and Korean user manual v0.3 for details.

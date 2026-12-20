@@ -36,6 +36,43 @@ void trimLineEnding(char *s) {
 }
 
 
+// INDEX.TXT is scanned by both genre loading and nth-pattern lookup.
+// Share the bounded read/header/row loops, preserving the existing behavior
+// on empty reads, missing headers, comments, and malformed rows.
+static const uint8_t INDEX_LINE_SIZE = 128;
+
+static __attribute__((noinline)) bool readPatternIndexLine(File &f, char *buf) {
+  int len = f.readBytesUntil('\n', buf, INDEX_LINE_SIZE - 1);
+  if (len <= 0) return false;
+  buf[len] = '\0';
+  trimLineEnding(buf);
+  return true;
+}
+
+static __attribute__((noinline)) bool skipPatternIndexHeader(File &f, char *buf) {
+  while (f.available()) {
+    if (!readPatternIndexLine(f, buf)) return false;
+    if (buf[0] == '#') break;
+  }
+  return true; // EOF without a header leaves the body empty, as before.
+}
+
+static __attribute__((noinline)) bool nextPatternIndexRow(
+    File &f, char *buf, char *&tok_file, char *&tok_gen) {
+  while (f.available()) {
+    if (!readPatternIndexLine(f, buf)) return false;
+    if (!buf[0] || buf[0] == ';' || buf[0] == '#') continue;
+
+    char *tok_id = strtok(buf, "|");
+    tok_file = strtok(NULL, "|");
+    tok_gen  = strtok(NULL, "|");
+    if (!tok_id || !tok_file || !tok_gen) continue;
+    while (*tok_gen == ' ' || *tok_gen == '\t') tok_gen++;
+    return true;
+  }
+  return false;
+}
+
 void stripFileExtension(char *s) {
   for(int i=0; s[i]; i++) {
     if(s[i] == '.') {
@@ -73,46 +110,15 @@ void loadPatternIndexFile() {
     }
   }
 
-  char buf[128];
-
-  // 2) 헤더부 스킵: "#ID | FILE | ..." 라인까지 건너뜀
-  while (f.available()) {
-    int len = f.readBytesUntil('\n', buf, sizeof(buf) - 1);
-    if (len <= 0) {
-      f.close();
-      return;
-    }
-    buf[len] = '\0';
-    trimLineEnding(buf);
-
-    if (buf[0] == '#') {
-      // "#ID | FILE | GEN | ..." 헤더 라인 찾음
-      break;
-    }
+  char buf[INDEX_LINE_SIZE];
+  if (!skipPatternIndexHeader(f, buf)) {
+    f.close();
+    return;
   }
 
-  // 3) 본문 스캔하며 장르 목록/개수 재구성
-  while (f.available()) {
-    int len = f.readBytesUntil('\n', buf, sizeof(buf) - 1);
-    if (len <= 0) break;
-
-    buf[len] = '\0';
-    trimLineEnding(buf);
-
-    if (buf[0] == '\0' || buf[0] == ';' || buf[0] == '#') continue;
-
-    char *p = buf;
-
-    char *tok_id   = strtok(p,   "|");
-    char *tok_file = strtok(NULL,"|");
-    char *tok_gen  = strtok(NULL,"|");
-    // 뒤에 LEN/GRID... 은 지금 안 씀
-
-    if (!tok_id || !tok_file || !tok_gen) continue;
-
-    // 앞 공백 제거
-    while (*tok_gen == ' ' || *tok_gen == '\t') tok_gen++;
-
+  // Rebuild genre counts using the shared row scanner.
+  char *tok_file, *tok_gen;
+  while (nextPatternIndexRow(f, buf, tok_file, tok_gen)) {
     // 3-1) 이미 등록된 장르인지 확인
     uint8_t gi;
     for (gi = 0; gi < genreCount; gi++) {
@@ -186,49 +192,22 @@ bool getPatternFileBaseByGenreIndex(uint8_t gidx, uint8_t nth,
     if (!f) { uiSdBusyEnd(); return false; }  // 둘 다 없으면 실패
   }
 
-  char buf[128];
-
-  // 헤더부를 스킵하고 "#ID | FILE | ..." 라인까지 건너뛴다.
-  while (f.available()) {
-    int len = f.readBytesUntil('\n', buf, sizeof(buf) - 1);
-    if (len <= 0) {
-      f.close();
-      uiSdBusyEnd();
-      return false;
-    }
-    buf[len] = '\0';
-    trimLineEnding(buf);
-    if (buf[0] == '#') {
-      break;
-    }
+  char buf[INDEX_LINE_SIZE];
+  if (!skipPatternIndexHeader(f, buf)) {
+    f.close();
+    uiSdBusyEnd();
+    return false;
   }
 
   uint8_t countInGenre = 0;
-
-  // 본문부에서 해당 장르의 nth번째 항목을 찾는다.
-  while (f.available()) {
-    int len = f.readBytesUntil('\n', buf, sizeof(buf) - 1);
-    if (len <= 0) break;
-
-    buf[len] = '\0';
-    trimLineEnding(buf);
-    if (buf[0] == '\0' || buf[0] == ';' || buf[0] == '#') continue;
-
-    char *p = buf;
-    char *tok_id   = strtok(p,   "|");
-    char *tok_file = strtok(NULL,"|");
-    char *tok_gen  = strtok(NULL,"|");
-    // 나머지 필드는 지금은 필요 없음
-
-    if (!tok_id || !tok_file || !tok_gen) continue;
-
-    while (*tok_file == ' ' || *tok_file == '\t') tok_file++;
-    while (*tok_gen  == ' ' || *tok_gen  == '\t') tok_gen++;
-
+  char *tok_file, *tok_gen;
+  while (nextPatternIndexRow(f, buf, tok_file, tok_gen)) {
     // 장르 코드 비교 (예: "DRM")
     if (strncmp(tok_gen, genres[gidx].gen, GEN_LEN - 1) != 0) continue;
 
     if (countInGenre == nth) {
+      // Only the matching row needs filename whitespace removal.
+      while (*tok_file == ' ' || *tok_file == '\t') tok_file++;
       stripFileExtension(tok_file);               // ".ADP" 제거
       copyTrimmed(outBase, outSize, tok_file);    // 결과 복사
       f.close();
@@ -348,8 +327,12 @@ void loadSongsFromFolder(const char *path, SongInfo *arr, uint8_t &count) {
           arr[count].typeChar = isAds ? 'a' : 'm';
           count++;
         } else {
+          // A supported file beyond capacity proves overflow. Further directory
+          // reads cannot change the retained list; close and stop scanning.
           songListFullUntilMs = millis() + 2000;
           songListFullActive = true;
+          entry.close();
+          break;
         }
       }
     }

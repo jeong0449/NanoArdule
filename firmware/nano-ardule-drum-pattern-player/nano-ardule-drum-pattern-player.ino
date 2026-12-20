@@ -11,7 +11,7 @@
   - Preview All (no preload, single pattern buffer)
 */
 
-#define FIRMWARE_VERSION "2.5f"
+#define FIRMWARE_VERSION "2.6"
 
 #include <string.h>
 #include "ArduleCompact.h"
@@ -1252,7 +1252,7 @@ bool metroClick = false, internalClick = false;
         uiMode = UIMODE_SONGS_FILELIST;
         songsFileCursor = 0;
         showSongsFileListScreen();
-        updateSongPreviewBpm();
+        // The list displays names/types only. Read BPM once on actual file selection.
       }
       if(stopClick) {
         indicateButtonFeedback();
