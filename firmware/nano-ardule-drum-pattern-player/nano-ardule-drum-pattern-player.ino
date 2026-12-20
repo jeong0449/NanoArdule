@@ -11,7 +11,7 @@
   - Preview All (no preload, single pattern buffer)
 */
 
-#define FIRMWARE_VERSION "2.5e"
+#define FIRMWARE_VERSION "2.5f"
 
 #include <string.h>
 #include "ArduleCompact.h"
@@ -40,6 +40,7 @@ static bool resetPatternBuffer(PatternLoadError error);
 bool readSongBpmFromPath(const char *path, bool isAds, uint16_t &bpmOut);
 
 struct LongPressState;
+bool checkLongPressState(uint8_t pin, LongPressState &st, uint32_t nowMs, bool &shortClick);
 struct SongInfo;
 struct ADPHeader;
 
@@ -57,7 +58,7 @@ bool readAdpHeaderAndPayload(File &f, ADPHeader &hdr, uint16_t &payloadLen);
 #define ENC_BTN_PIN   4
 
 #define BTN_PLAY      A3   // PLAY/PAUSE
-#define BTN_INTERNAL  5    // D5 long -> INTERNAL (지금은 클릭 진입 테스트)
+#define BTN_INTERNAL  5    // D5 hold -> INTERNAL; short release from MAIN
 #define BTN_STOP      6    // D6 STOP/BACK
 #define BTN_BPM_DN    8    // D8 (swapped)
 #define BTN_BPM_UP    7    // D7 (swapped)
@@ -320,8 +321,8 @@ enum GenreSortMode : uint8_t {
 uint8_t genreOrder[MAX_GENRES];
 GenreSortMode genreSortMode = SORT_COUNT_DESC;
 
-// A6 short-press uses release-click detection (to avoid firing on long-press)
-uint32_t metroDownMs = 0;
+// Encoder retains its independent long-press tracking.
+bool     encWasDown = false;
 uint32_t encDownMs = 0;
 bool     encLongFired = false;
 
@@ -531,19 +532,21 @@ const uint8_t PREVIEW_LOOPS_PER_PATTERN = 2;
 
 // 롱프레스 검출 구조체
 struct LongPressState {
-  bool     wasDown;
   uint32_t downMs;
+  uint32_t edgeMs;
+  bool     wasDown;
+  bool     rawDown;
+  bool     longFired;
 };
 
 const uint16_t LONG_PRESS_MS = 800;
 
-// 인코더, METRO 버튼 롱프레스 상태
-LongPressState lpEnc;
+// Shared short/long button state (A6 and D5).
 LongPressState lpMetro;
 LongPressState lpInternal;
 
-// 디바운스 래치
-bool latchEncBtn=false, latchPlay=false, latchStop=false, latchInternal=false, latchMetro=false;
+// 디바운스 래치 (press-only buttons)
+bool latchEncBtn=false, latchPlay=false, latchStop=false;
 bool latchBpmUp=false, latchBpmDn=false;
 
 // 인코더
@@ -563,6 +566,7 @@ static uint8_t lastGenreForList = 255;// Used to decide whether to restore or re
 
 // SD 상태
 bool sdOK = false;
+static bool sdRetryPrompt = false; // distinguish retry prompt from failed initialization
 
 uint16_t selectedPatternCount() {
   return internalBrowserActive ? EMERGENCY_PATTERN_COUNT :
@@ -669,6 +673,64 @@ void serviceUiTimeouts(uint32_t nowMs) {
   }
 }
 
+// F05: all INTERNAL entry paths share the same cleanup and READY list.
+static void enterInternalBrowser() {
+  stopAllPlaybackAndReset(true);
+  stopMetronome();
+  metroTestRunning = false;
+  internalModePlaying = false;
+  internalCursor = 0;
+  internalBrowserActive = true;
+  uiMode = UIMODE_PAT_LIST;
+  patListCursor = 0;
+  previewAllMode = false;
+  previewLoopCount = 0;
+  patternsFreshEntry = false;
+  pendingIndexPrewarm = false;
+  showPatternListScreen();
+}
+
+// F06: remember the actual screen, stop playback (not pause), then enter METRO.
+static void enterMetronome(bool interruptPlayback) {
+  prevTopMode = uiMode;
+  // MAIN menu entry is already idle; preserve its no-panic fast path.
+  if (interruptPlayback) stopAllPlaybackAndReset(true);
+  metroTestRunning = false;
+  internalModePlaying = false;
+  previewLoopCount = 0;
+  setMetronomeConfig(metroBpm, metroBeatsPerCycle, metroAccentEnabled);
+  startMetronome();
+  uiMode = UIMODE_METRO;
+  showMetronomeScreen();
+}
+
+// Render the restored mode, including settings sub-screens and stopped players.
+// Keep selections and ALL/SGL mode; never automatically restart playback.
+static void redrawCurrentScreen() {
+  switch (uiMode) {
+    case UIMODE_PAT_GEN:        showPatternGenreScreen(); break;
+    case UIMODE_PAT_LIST:       showPatternListScreen(); break;
+    case UIMODE_PAT_SINGLE:     showPatternPlayScreen(); break;
+    case UIMODE_SONGS_ROOT:      showSongsRootScreen(); break;
+    case UIMODE_SONGS_FILELIST:  showSongsFileListScreen(); break;
+    case UIMODE_SONG_PLAY:      showSongPlayScreen(); break;
+    case UIMODE_INTERNAL:       showInternalModeScreen(); break;
+    case UIMODE_SETTINGS:
+      if (settingsUiMode == SETTINGS_UI_EDIT_MODULE) showSettingsModuleScreen();
+      else if (settingsUiMode == SETTINGS_UI_EDIT_METRO_SOUND) showSettingsMetronomeSoundScreen();
+      else showSettingsMenuScreen();
+      break;
+    case UIMODE_PARAM_MENU:     showParamMenuScreen(); break;
+    case UIMODE_SD_RETRY:
+      lcdPrintLines(sdRetryPrompt ? F("SD Retry?") : F("SD INIT FAIL"), F("ENC:Retry STOP"));
+      break;
+    default:
+      uiMode = UIMODE_MAIN;
+      showMainMenuScreen();
+      break;
+  }
+}
+
 void loop() {
   int16_t delta = 0;
   noInterrupts();
@@ -681,11 +743,10 @@ void loop() {
 bool encClick      = readButtonClick(ENC_BTN_PIN, latchEncBtn);
 bool playClick     = readButtonClick(BTN_PLAY,    latchPlay);
 bool stopClick     = readButtonClick(BTN_STOP,    latchStop);
-bool internalClick = readButtonClick(BTN_INTERNAL,latchInternal);
 bool bpmUpClick    = readButtonClick(BTN_BPM_UP,  latchBpmUp);
 bool bpmDnClick    = readButtonClick(BTN_BPM_DN,  latchBpmDn);
-// A6 (BTN_METRO): short click on release (< LONG_PRESS_MS), so it won't fire on long-press
-bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, nowMs, LONG_PRESS_MS);
+// D5/A6: mutually exclusive short release and long hold.
+bool metroClick = false, internalClick = false;
 
 
   serviceUiTimeouts(nowMs);
@@ -700,8 +761,8 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
   // NOTE: Encoder click is handled separately; long-press should NOT require release.
   bool encDownNow = (digitalRead(ENC_BTN_PIN) == LOW);
   if (encDownNow) {
-    if (!lpEnc.wasDown) {
-      lpEnc.wasDown = true;
+    if (!encWasDown) {
+      encWasDown = true;
       encDownMs = nowMs;
       encLongFired = false;
     } else if (!encLongFired && (nowMs - encDownMs) >= LONG_PRESS_MS) {
@@ -709,49 +770,24 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       encLongFired = true;
     }
   } else {
-    lpEnc.wasDown = false;
+    encWasDown = false;
     encLongFired = false;
   }
-  bool metroLong    = checkLongPressState(BTN_METRO,     lpMetro, nowMs);
-  bool internalLong = checkLongPressState(BTN_INTERNAL,  lpInternal, nowMs);
+  bool metroLong    = checkLongPressState(BTN_METRO, lpMetro, nowMs, metroClick);
+  bool internalLong = checkLongPressState(BTN_INTERNAL, lpInternal, nowMs, internalClick);
 
-  // D5 long-press: jump to INTERNAL (emergency) pattern browser.
-  // Works from any screen; does not auto-start playback.
-  if(internalLong && !internalBrowserActive) {
+  // D5: long from outside the INTERNAL browser, short from MAIN only.
+  // Consume the transition once; holding D5 through STOP cannot re-enter.
+  if ((internalLong && !internalBrowserActive) ||
+      (internalClick && uiMode == UIMODE_MAIN)) {
     indicateButtonFeedback();
-    stopAllPlaybackAndReset(true);
-    internalModePlaying = false;
-    internalCursor = 0;
-    internalBrowserActive = true;
-    uiMode = UIMODE_PAT_LIST;
-    patListCursor = 0;
-    previewAllMode = false;
-    previewLoopCount = 0;
-    stopMetronome();
-    patternsFreshEntry = false;
-        showPatternListScreen();
+    enterInternalBrowser();
   }
 
-  if(metroLong && uiMode != UIMODE_METRO) {
+  // A6: a single long action, including when STOP is pressed during the hold.
+  if (metroLong && uiMode != UIMODE_METRO) {
     indicateButtonFeedback();
-    stopAllPlaybackAndReset(true);
-    prevTopMode = uiMode;
-    setMetronomeConfig(metroBpm, metroBeatsPerCycle, metroAccentEnabled);
-    startMetronome();
-    uiMode = UIMODE_METRO;
-    showMetronomeScreen();
-  }
-
-  // Enter INTERNAL mode only from top menu to keep UX predictable.
-  if(internalClick && uiMode == UIMODE_MAIN) {
-    indicateButtonFeedback();
-    stopAllPlaybackAndReset(true);
-    internalModePlaying = false;
-    internalCursor = 0;
-    internalBrowserActive = true;
-    uiMode = UIMODE_PAT_LIST;
-    patListCursor = 0;
-    showPatternListScreen();
+    enterMetronome(true);
   }
 
   switch(uiMode) {
@@ -762,7 +798,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
         if(mainCursor >= (int16_t)MM_COUNT) mainCursor = MM_COUNT - 1;
         showMainMenuScreen();
       }
-      // D7/D8 (-/+) navigate by 1 in list/selection screens.
+      // S03: D7 (+) moves down, D8 (-) moves up, without wrapping.
       if(bpmUpClick || bpmDnClick) {
         mainCursor += (bpmUpClick ? 1 : -1);
         if(mainCursor < 0) mainCursor = 0;
@@ -775,6 +811,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
             (!sdOK && (mainCursor == MM_PATTERNS || mainCursor == MM_SONGS)) ||
             (mainCursor == MM_PATTERNS && genreCount == 0)) {
           uiMode = UIMODE_SD_RETRY;
+          sdRetryPrompt = true;
           lcdPrintLines(F("SD Retry?"), F("ENC:Retry STOP"));
         } else if(mainCursor == MM_PATTERNS) {
           uiMode = UIMODE_PAT_GEN;
@@ -793,19 +830,9 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
           songsRootCursor = 0;
           showSongsRootScreen();
         } else if(mainCursor == MM_METRONOME) {
-          prevTopMode = UIMODE_MAIN;
-          setMetronomeConfig(metroBpm, metroBeatsPerCycle, metroAccentEnabled);
-          startMetronome();
-          uiMode = UIMODE_METRO;
-          showMetronomeScreen();
+          enterMetronome(false);
         } else if(mainCursor == MM_INTERNAL) {
-          stopAllPlaybackAndReset(true);
-          internalModePlaying = false;
-          internalCursor = 0;
-          internalBrowserActive = true;
-          uiMode = UIMODE_PAT_LIST;
-          patListCursor = 0;
-          showPatternListScreen();
+          enterInternalBrowser();
         } else if(mainCursor == MM_SETTINGS) {
           uiMode = UIMODE_SETTINGS;
           settingsUiMode = SETTINGS_UI_MENU;
@@ -846,6 +873,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
           uiMode = UIMODE_MAIN;
           showMainMenuScreen();
         } else {
+          sdRetryPrompt = false;
           lcdPrintLines(F("SD INIT FAIL"), F("ENC:Retry STOP"));
         }
       }
@@ -887,19 +915,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
         indicateButtonFeedback();
         stopMetronome();
         uiMode = prevTopMode;
-        if(uiMode == UIMODE_MAIN) {
-          showMainMenuScreen();
-        } else if(uiMode == UIMODE_INTERNAL) {
-          showInternalModeScreen();
-        } else if(uiMode == UIMODE_PAT_GEN) {
-          showPatternGenreScreen();
-        } else if(uiMode == UIMODE_PAT_LIST) {
-          showPatternListScreen();
-        } else if(uiMode == UIMODE_SONGS_ROOT) {
-          showSongsRootScreen();
-        } else if(uiMode == UIMODE_SONGS_FILELIST) {
-          showSongsFileListScreen();
-        }
+        redrawCurrentScreen();
       }
       break;
 
@@ -1391,17 +1407,7 @@ bool metroClick    = readButtonReleaseClick(BTN_METRO, latchMetro, metroDownMs, 
       if(stopClick) {
         indicateButtonFeedback();
         uiMode = paramReturnMode;
-        if(uiMode == UIMODE_PAT_SINGLE) {
-          showPatternPlayScreen();
-        } else if(uiMode == UIMODE_SONG_PLAY) {
-          showSongPlayScreen();
-        } else if(uiMode == UIMODE_INTERNAL) {
-          showInternalModeScreen();
-        } else if(uiMode == UIMODE_MAIN) {
-          showMainMenuScreen();
-        } else {
-          showMainMenuScreen();
-        }
+        redrawCurrentScreen();
       }
       break;
   }

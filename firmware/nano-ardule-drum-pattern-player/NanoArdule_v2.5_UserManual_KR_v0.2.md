@@ -2,7 +2,7 @@
 
 사용설명서 v0.2 (KR) · 2026-12-13
 
-현행 펌웨어 동작 검증용. LCD의 파일명과 개수는 예시이며 실제 기기 시험 및 컴파일 검증은 하지 않았다.
+v0.2 초안에 2026-12-20 v2.5f의 MAIN/D5/A6/메트로놈 관련 동작만 부분 반영하였다. 나머지 절은 기존 초안이며 전체 현행화는 v0.3에서 수행한다. LCD의 파일명과 개수는 예시이고 v2.5f 실기 검증은 남아 있다.
 
 ## 1. 조작부
 
@@ -18,7 +18,7 @@
 | SPLIT | INTERNAL | D5 |
 | PART SELECT | METRO | A6 |
 
-길게 누르기 기준은 800 ms. ENCODER와 METRO에 적용된다.
+길게 누르기 기준은 800 ms. ENCODER, INTERNAL(D5), METRO(A6)에 적용된다. D5/A6 짧게 누르기는 놓을 때, 길게 누르기는 누른 상태에서 한 번만 처리한다. 버튼을 계속 누른 상태에서 STOP으로 복귀해도 다시 진입하지 않는다.
 
 ## 2. 전체 메뉴 구조
 
@@ -29,7 +29,7 @@ flowchart TD
  L --> A[ALL]
  M --> O[SONGS] --> D[DRUM / MULTI] --> F[FILE] --> Y[SONG]
  M --> T[METRONOME] --> B[BPM / SIG / ACC]
- M --> I[INTERNAL: 미구현]
+ M --> I[INTERNAL] --> IL[내장 패턴 목록] --> IR[READY]
  M --> E[SETTINGS]
  E --> U[Module Type]
  E --> V[Metronome Snd]
@@ -50,7 +50,7 @@ MENU > PATTERNS
        SONGS
 ```
 
-SD 초기화 성공 후 MAIN으로 진입한다. 인코더 회전으로 PATTERNS → SONGS → METRONOME → INTERNAL → SETTINGS 선택, 클릭으로 진입한다. +/−는 목록 이동에 사용하지 않는다.
+SD 초기화 성공 후 MAIN으로 진입한다. 인코더 회전 또는 +(D7)/−(D8)로 PATTERNS → SONGS → METRONOME → INTERNAL → SETTINGS → SD RETRY를 선택하고 클릭으로 진입한다. +는 다음 항목, −는 이전 항목으로 한 칸씩 이동하며 양 끝에서 멈춘다.
 
 ## 4. PATTERNS
 
@@ -120,16 +120,16 @@ PLAY로 재생/일시정지/재개, STOP으로 파일 목록 복귀. 인코더 �
  120   4/4   ON
 ```
 
-MAIN 선택 또는 A6 길게 누르기로 즉시 시작. 기존 재생은 중단된다. 클릭으로 BPM/SIG/ACC 전환, 회전으로 값 변경, +/−로 BPM 변경. SIG는 2/4, 3/4, 4/4, 5/4, 7/4. STOP으로 이전 UI 상태 복귀(자동 재생 재개 없음).
+MAIN 선택 또는 A6 길게 누르기로 즉시 시작. 기존 재생은 중단된다. 클릭으로 BPM/SIG/ACC 전환, 회전으로 값 변경, +/−로 BPM 변경. SIG는 2/4, 3/4, 4/4, 5/4, 7/4. STOP으로 직전 화면(재생 화면, 설정 하위 메뉴 등)과 선택을 복원한다. 기존 재생 및 음색 미리듣기는 자동 재개하지 않는다. ALL/SGL/INTERNAL은 READY, SONG은 대기 상태로 돌아간다.
 
 ## 7. INTERNAL
 
 ```lcd
-INTERNAL MODE
-Built-in Pattern
+PTTRN> AFC_P020
+       AFC_P021
 ```
 
-내장 데이터 42개(AFC 9, BAL 11, BLU 22)가 있으나 현행 코드에서 재생은 미구현으로 판단된다. MAIN 또는 D5로 진입. SD 정상일 때 STOP으로 MAIN 복귀, SD 실패 시 화면 유지. 실제 기기에서 확인 필요.
+내장 데이터 42개(AFC 9, BAL 11, BLU 22). MAIN의 INTERNAL 선택 또는 MAIN에서 D5 짧게 누른 뒤 놓기, 다른 화면에서 D5 길게 누르기로 패턴 목록에 진입한다. 이미 INTERNAL 브라우저 안에서는 긴 누름을 무시한다. 목록에서 인코더 클릭으로 READY 화면에 진입하고 PLAY로 재생한다. STOP은 READY에서 목록으로, 목록에서 MAIN으로 복귀한다(SD 카드 없이도 가능).
 
 ## 8. SETTINGS
 
@@ -169,7 +169,7 @@ SGL/ALL/SONG 화면에서 인코더 길게 누르기로 진입. 클릭으로 항
 
 | 화면 | 회전 | 클릭 | +/− | PLAY | STOP |
 |---|---|---|---|---|---|
-| MAIN | 이동 | 진입 | — | — | — |
+| MAIN | 이동 | 진입 | 이동 | — | — |
 | GENRE | 이동 | 진입 | — | — | MAIN |
 | PTTRN | 이동 | SGL | — | ALL | GENRE |
 | SGL | BPM | — | BPM | 시작/정지 | PTTRN |
@@ -178,7 +178,7 @@ SGL/ALL/SONG 화면에서 인코더 길게 누르기로 진입. 클릭으로 항
 | FILE | 이동 | 진입 | — | — | SONGS |
 | SONG | — | — | 검증 필요 | 재생/일시정지 | FILE |
 | METRO | 값 변경 | 항목 전환 | BPM | — | 이전 상태 |
-| INTERNAL | — | — | — | — | MAIN (SD 정상) |
+| INTERNAL 목록 | 이동 | READY | 이동 | — | MAIN |
 | SETTINGS | 이동 | 진입 | — | — | MAIN |
 | Module Type | 변경 | 저장 | — | — | SETTINGS |
 | Metronome Snd | 변경 | 항목 전환 | — | — | 저장/복귀 |
@@ -244,8 +244,8 @@ microSD/
 
 - [ ] MAIN 진입
 - [ ] D5 진입
-- [ ] PLAY 미작동
-- [ ] SD 정상 STOP 복귀
+- [ ] 목록에서는 자동 재생하지 않고 READY에서 PLAY로 재생
+- [ ] SD 정상/미삽입 상태에서 STOP 복귀
 - [ ] SD 없이 부팅
 
 ### SETTINGS
@@ -262,13 +262,13 @@ microSD/
 
 | 항목 | 검증 내용 |
 |---|---|
-| INTERNAL | 내장 데이터와 재생 기능 연결 |
+| INTERNAL | 내장 패턴 재생 및 D5를 누른 상태에서 STOP 복귀 후 재진입 방지 |
 | SONG BPM | 화면 갱신 시 원래 BPM으로 복원 여부 |
-| METRONOME | 종료 후 LCD 복원 |
+| METRONOME | A6 길게 누름 후 STOP, 직전 LCD 복원 및 재생 미재개 |
 | ALL 종료 | playState 초기화 |
 | ALL 일시정지 | MIDI 음 소거 |
 | 빈 목록 | 선택 범위 검사 |
-| +/− | 메뉴 이동 지원 여부 |
+| +/− | MAIN D7/D8 한 칸 이동 및 양 끝 정지 실기 확인 |
 
 ## 14. 자료 및 한계
 

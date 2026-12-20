@@ -9,8 +9,8 @@
 //  - Rotary encoder ISR (handleEncoderAInterrupt)
 //
 // Relies on global state declared in the main sketch:
-//  - LongPressState, lpEnc, lpMetro
-//  - latchEncBtn, latchPlay, latchStop, latchInternal, latchMetro, latchBpmUp, latchBpmDn
+//  - LongPressState, lpInternal, lpMetro
+//  - latchEncBtn, latchPlay, latchStop, latchBpmUp, latchBpmDn
 //  - g_encDelta
 //  - LED_A0, BTN_LED_MS, btnLedOffAt
 //  - ENC_A_PIN, ENC_B_PIN
@@ -32,40 +32,36 @@ bool readButtonClick(uint8_t pin, bool &latch) {
   return fired;
 }
 
-// Click-on-release helper (press duration must be < maxMs).
-// Useful for buttons that also have long-press actions (prevents firing on long-press).
-bool readButtonReleaseClick(uint8_t pin, bool &latch, uint32_t &downMs, uint32_t nowMs, uint32_t maxMs) {
-  bool pressed = (digitalRead(pin) == LOW);
-  bool fired = false;
-
-  if(pressed && !latch) {
-    latch = true;
-    downMs = nowMs;
-  } else if(!pressed && latch) {
-    // released
-    latch = false;
-    if(nowMs - downMs < maxMs) fired = true;
-  }
-  return fired;
-}
-
-
 void indicateButtonFeedback() {
   digitalWrite(LED_A0, HIGH);
   btnLedOffAt = millis() + BTN_LED_MS;
   btnLedActive = true;
 }
 
-bool checkLongPressState(uint8_t pin, LongPressState &st, uint32_t nowMs) {
+// One debounced gesture per D5/A6 press. Short fires on stable release;
+// long fires once while held (or on release if a blocking operation missed it).
+bool checkLongPressState(uint8_t pin, LongPressState &st, uint32_t nowMs, bool &shortClick) {
+  shortClick = false;
   bool down = (digitalRead(pin) == LOW);
-  if (down && !st.wasDown) {
-    st.wasDown = true;
-    st.downMs  = nowMs;
-  } else if (!down && st.wasDown) {
-    st.wasDown = false;
+  if (down != st.rawDown) {
+    st.rawDown = down;
+    st.edgeMs = nowMs;
   }
-  if (down && st.wasDown && (nowMs - st.downMs > LONG_PRESS_MS)) {
-    st.wasDown = false;
+
+  if (down != st.wasDown && nowMs - st.edgeMs >= 30) {
+    st.wasDown = down;
+    if (down) {
+      st.downMs = st.edgeMs;
+      st.longFired = false;
+    } else if (!st.longFired) {
+      if (st.edgeMs - st.downMs >= LONG_PRESS_MS) return true;
+      shortClick = true;
+    }
+  }
+
+  if (down && st.wasDown && !st.longFired &&
+      nowMs - st.downMs >= LONG_PRESS_MS) {
+    st.longFired = true;
     return true;
   }
   return false;

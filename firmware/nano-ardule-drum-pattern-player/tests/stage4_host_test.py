@@ -36,8 +36,7 @@ struct FakeMidi {
 uint32_t txLedOffAtMs=0,btnLedOffAt=0,metroAccentOffAtMs=0,songListFullUntilMs=0;
 bool txLedActive=false,btnLedActive=false,metroAccentActive=false,songListFullActive=false;
 const uint16_t BTN_LED_MS=40,LONG_PRESS_MS=800;
-struct LongPressState { bool wasDown; uint32_t downMs; };
-LongPressState lpEnc={};
+bool encWasDown=false;
 uint32_t encDownMs=0;
 bool encLongFired=false;
 uint32_t beatLedOffAtMs=0,nextBeatMs=0,metroNextBeatMs=0;
@@ -70,7 +69,7 @@ const uint16_t METRO_TEST_BPM=120;
 beat = section(e, "void updateBeatTimingFromBpm() {", "// Shared channel-message dispatch")
 metro = section(e, "void sendMidiPanic() {", "//////////////////// 패턴 / SONG 재생")
 song = e[e.index("void startSongPlayback() {"):]
-ui = section(m, "void serviceUiTimeouts(", "void loop() {")
+ui = section(m, "void serviceUiTimeouts(", "// F05: all INTERNAL entry paths")
 encoder = section(m, "  bool encLong = false;", "  bool metroLong")
 metrotest = section(m, "        uint32_t nowMs2 = millis();", "        if(delta != 0) {")
 inp = (d / "ArduleInput.ino").read_text(encoding='utf-8')

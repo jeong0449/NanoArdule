@@ -2,7 +2,7 @@
 
 **Last updated:** 2026-12-20
 
-**Firmware version:** v2.5e (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
+**Firmware version:** v2.5f (defined by `FIRMWARE_VERSION` in the main sketch). Module filenames are version-independent.
 
 >
 > Target board (per sketch header): **Arduino Nano Every (ATmega4809)**.  
@@ -22,7 +22,7 @@ nano-ardule-drum-pattern-player/
 ├─ ArduleInternal.ino                        # built-in/emergency pattern loader
 ├─ GMDrumNames.h                             # GM drum note -> 8-char name lookup
 ├─ ArduleCompact.h                           # bounded formatting and timing arithmetic
-└─ tests/                                    # stage3_host_test.py, stage4_host_test.py, stage5_host_test.py, eot_host_test.py
+└─ tests/                                    # stage3_host_test.py, stage4_host_test.py, stage5_host_test.py, eot_host_test.py, stage6_host_test.py
 ```
 
 ---
@@ -33,6 +33,8 @@ nano-ardule-drum-pattern-player/
 
 - **UI state machine**
   - `UiMode` drives which screen is active (Main / Pattern / Songs / Metronome / Settings / etc.).
+  - `enterMetronome()` saves `prevTopMode` and stops existing playback; STOP calls `redrawCurrentScreen()` to render the saved mode (including settings submode, SD retry prompt/failure, param menu, players). ALL/SGL selection remains while the player is stopped; no automatic restart.
+  - `enterInternalBrowser()` shares cleanup and list entry between MAIN and D5 shortcuts. MAIN + (D7) and − (D8) move one item, clamped at both ends.
 - **Playback state**
   - `PlayState`: `IDLE / PLAYING / PAUSED`
   - `PlaySource`: `NONE / PATTERN / SONG`
@@ -230,7 +232,7 @@ Globals include:
 **Notable functions (names as found)**
 - `readButtonClick()`
 - `indicateButtonFeedback()`
-- `checkLongPressState()`
+- `checkLongPressState()`: D5/A6 shared debounced gesture classifier; 30 ms stable edge, short on release (<800 ms), long at ≥800 ms once until stable release. Encoder long-press remains separately tracked by `encWasDown`, `encDownMs`, and `encLongFired`.
 - `handleEncoderAInterrupt()`
 
 ---

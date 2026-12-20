@@ -146,8 +146,9 @@ errors = section(u, "void showPatternPlayScreen() {", "  char l1[17];").rstrip()
 errors += "\n  lcdPrintLines(\"READY\",\"OK\");\n}\n"
 engine = section(e, "void startSinglePatternPlayback() {", "void startSongPlayback() {")
 # Exercise actual list case blocks, excluding unrelated modes.
-cases = section(m, "    case UIMODE_PAT_GEN:", "    case UIMODE_PAT_SINGLE:")
-cases += section(m, "    case UIMODE_SONGS_FILELIST:", "    case UIMODE_INTERNAL:")
+loop_source = m[m.index("void loop() {"):]
+cases = section(loop_source, "    case UIMODE_PAT_GEN:", "    case UIMODE_PAT_SINGLE:")
+cases += section(loop_source, "    case UIMODE_SONGS_FILELIST:", "    case UIMODE_INTERNAL:")
 ui = r'''
 void stepUI(int16_t delta=0,bool encClick=false,bool playClick=false,bool stopClick=false,
             bool bpmUpClick=false,bool bpmDnClick=false,bool metroClick=false){
